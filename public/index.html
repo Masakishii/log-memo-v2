@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>log-memo v2</title>
+<style>
+:root{--green:#146c43;--line:#ddd;--muted:#666}
+*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;background:#f6f7f9;color:#111;padding-bottom:76px}
+header{display:flex;justify-content:space-between;align-items:center;background:#fff;border-bottom:1px solid var(--line);padding:10px 14px;position:sticky;top:0;z-index:5}
+h1{font-size:18px;margin:0}h2{font-size:16px;margin:14px 0 8px}
+main{max-width:960px;margin:0 auto;padding:12px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+input[type=text],textarea,select{width:100%;padding:11px;border:1px solid #bbb;border-radius:8px;font-size:16px;margin:6px 0}
+button{padding:11px 16px;border:0;border-radius:9px;background:var(--green);color:#fff;font-size:15px;cursor:pointer;min-height:48px}
+button.sub{background:#e9ecef;color:#111}button.warn{background:#b00020}button.small{min-height:38px;padding:7px 10px;font-size:13px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.tag{display:inline-block;background:#eef4ff;border:1px solid #c9d8ff;border-radius:999px;padding:2px 9px;font-size:12px;margin:2px 2px 2px 0}
+.tag.ok{background:#e6f4ea;border-color:#a3d9b1}.tag.ng{background:#fdecea;border-color:#f5c2c0}
+.muted{color:var(--muted);font-size:13px}.ai{background:#fbf7ea;border:1px solid #e8dcc0;border-radius:10px;padding:10px;margin-top:8px;white-space:pre-wrap}
+nav.tabs{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--line);display:flex;z-index:10}
+nav.tabs button{flex:1;background:#fff;color:#111;border-radius:0;font-size:15px;min-height:60px}
+nav.tabs button.on{color:var(--green);font-weight:700;border-top:3px solid var(--green)}
+.tabpane{display:none}.tabpane.on{display:block}
+canvas.editor{width:100%;max-width:900px;background:#fff;border:1px solid #999;border-radius:8px;touch-action:none}
+.toolbtn{background:#e9ecef;color:#111;min-height:44px;padding:8px 10px;font-size:14px}
+.toolbtn.on{background:var(--green);color:#fff}
+table.grid{border-collapse:collapse}table.grid td{border:1px solid #bbb;padding:2px}
+table.grid input{width:100%;border:0;font-size:14px;padding:6px;min-width:70px}
+img.thumb{max-width:180px;border:1px solid var(--line);border-radius:8px}
+.hidden{display:none}
+</style></head><body>
+<header><h1>log-memo v2</h1><form method="post" action="/logout"><button class="sub small" type="submit">ログアウト</button></form></header>
+<main>
+<!-- メモ -->
+<section id="tab-memo" class="tabpane on">
+  <div class="card">
+    <input type="text" id="mTitle" placeholder="タイトル（任意）">
+    <textarea id="mBody" rows="4" placeholder="メモ本文"></textarea>
+    <div class="row">
+      <button id="voiceBtn" type="button">🎤 音声入力</button>
+      <label class="row">写真<input type="file" id="mPhoto" accept="image/*" capture="environment" style="width:auto"></label>
+      <button id="editPhotoBtn" class="sub" type="button">写真を編集して使う</button>
+      <span id="photoState" class="muted"></span>
+    </div>
+    <h2>表（任意）</h2>
+    <div class="row">
+      <select id="tplSel" style="width:auto"><option value="">テンプレートなし</option><option value="inspection">点検チェック</option><option value="quantity">数量表</option><option value="ky">KY記録</option></select>
+      <label>行<input type="text" id="tRows" value="3" style="width:56px"></label>
+      <label>列<input type="text" id="tCols" value="3" style="width:56px"></label>
+      <button id="makeTableBtn" class="sub" type="button">表を作る</button>
+      <button id="clearTableBtn" class="sub" type="button">表を消す</button>
+    </div>
+    <div id="tableEditor"></div>
+    <div class="row" style="margin-top:10px">
+      <button id="postBtn" type="button">投稿（保存→Discord→AI整理→Discord）</button>
+      <button id="saveOnlyBtn" class="sub" type="button">保存だけ</button>
+    </div>
+    <p class="muted" id="postMsg"></p>
+  </div>
+  <div class="row"><h2 style="margin:0">メモ一覧</h2><span class="muted" id="keepInfo"></span><button id="reloadBtn" class="sub small" type="button">再読み込み</button></div>
+  <div id="memoList"></div>
+</section>
+<!-- 豆図 -->
+<section id="tab-mamezu" class="tabpane">
+  <div class="card">
+    <p class="muted">豆図簡易版。ノードを選んで置き、接続モードでノードを2つ順にタップすると矢印でつながります。作った図は「この図でメモを作る」でメモに付けられます。</p>
+    <div id="mamezuEditor"></div>
+    <div class="row" style="margin-top:8px">
+      <button id="mamezuToMemo" type="button">この図でメモを作る</button>
+      <button id="mamezuJsonDl" class="sub" type="button">JSONダウンロード</button>
+    </div>
+  </div>
+</section>
+<!-- 写真 -->
+<section id="tab-photo" class="tabpane">
+  <div class="card">
+    <div class="row"><label>写真<input type="file" id="pPhoto" accept="image/*" capture="environment" style="width:auto"></label>
+    <button id="photoAsIs" class="sub" type="button">そのまま投稿用にメモへ</button></div>
+    <div id="photoEditor"></div>
+    <div class="row" style="margin-top:8px"><button id="photoToMemo" type="button">編集してメモに付ける（PNG書き出し）</button></div>
+  </div>
+  <div class="card"><h2>保存済みの写真</h2><div id="photoList" class="row"></div></div>
+</section>
+<!-- 設定 -->
+<section id="tab-settings" class="tabpane">
+  <div class="card">
+    <h2>個人設定（このブラウザに保存。サーバーには送りません）</h2>
+    <label>使うAI<select id="sProvider"><option value="gemini">Gemini</option><option value="openai">OpenAI（未対応・選択のみ）</option><option value="claude">Claude（未対応・選択のみ）</option></select></label>
+    <label>APIキー<input type="password" id="sApiKey" autocomplete="off" placeholder="キーはブラウザ保存のみ"></label>
+    <p class="muted" id="keyState"></p>
+    <div class="row"><button id="saveKeyBtn" class="sub" type="button">キーを保存</button><button id="delKeyBtn" class="warn" type="button">ブラウザのAI設定を削除</button></div>
+    <label>Discord Webhook URL<input type="password" id="sWebhook" autocomplete="off" placeholder="投稿実行時にだけブラウザから渡します"></label>
+    <label>保持件数（20〜50）<input type="text" id="sKeep" value="30"></label>
+    <label class="row"><input type="checkbox" id="sSendPhoto" style="width:auto"> 写真をAIへ送る（初期値: 送らない）</label>
+    <label class="row"><input type="checkbox" id="sAttachJson" style="width:auto"> JSONをDiscordへ添付する（初期値: しない）</label>
+    <div class="row"><button id="saveSettingsBtn" type="button">設定を保存</button></div>
+    <p class="muted">Webhook URLもブラウザ保存で、投稿の実行時にだけリクエストに乗せます。サーバーのDB・.envには保存しません。</p>
+  </div>
+  <div class="card">
+    <h2>アカウント</h2>
+    <p class="muted" id="meInfo">読み込み中…</p>
+    <label>現在のパスワード<input type="password" id="pwCurrent" autocomplete="current-password"></label>
+    <label>新しいパスワード（8文字以上）<input type="password" id="pwNew" autocomplete="new-password"></label>
+    <div class="row"><button id="pwChangeBtn" class="sub" type="button">パスワードを変更</button></div>
+  </div>
+  <div class="card" id="adminCard" style="display:none">
+    <h2>ユーザー管理（管理者）</h2>
+    <div id="adminUserList"></div>
+    <label>追加するユーザー名（半角英数字・_ . -、3〜32文字）<input type="text" id="adminNewName" autocomplete="off"></label>
+    <div class="row"><button id="adminAddBtn" type="button">ユーザーを追加</button></div>
+    <p class="muted" id="adminOnce"></p>
+    <p class="muted">初期パスワードは追加・リセットの応答で1回だけ表示します。必ずその場で本人へ渡してください（サーバーにはハッシュだけ保存します）。自己登録は初期設定OFFで、管理者が .env の SELF_REGISTER=1 にした時だけ有効になります。</p>
+  </div>
+</section>
+</main>
+<nav class="tabs">
+  <button data-tab="memo" class="on" type="button">メモ</button>
+  <button data-tab="mamezu" type="button">豆図</button>
+  <button data-tab="photo" type="button">写真</button>
+  <button data-tab="settings" type="button">設定</button>
+</nav>
+<script src="/editor.js"></script>
+<script src="/app.js"></script>
+</body></html>

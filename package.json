@@ -1,0 +1,1 @@
+{"dependencies":{"pg":"^8.13.0"},"description":"log-memo 別版 v2（メモ＋音声／写真編集／豆図簡易版／Discord投稿／AI整理）","engines":{"node":">=18"},"name":"log-memo-v2","private":true,"scripts":{"start":"node server.mjs","test":"node --test test/*.test.mjs"},"type":"module","version":"2.0.0"}
