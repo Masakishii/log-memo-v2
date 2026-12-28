@@ -5,8 +5,56 @@
     ['leader', '引き出し線'], ['cloud', '雲マーク'], ['hatch', 'ハッチ'], ['range', '範囲線'],
     ['dimension', '寸法線'], ['text', 'テキスト'], ['stamp', 'スタンプ'], ['freehand', '手書き'],
     ['node-rect', 'ノード四角'], ['node-circle', 'ノード丸'], ['node-diamond', 'ノードひし形'],
+    ['shape-rect', '四角'], ['shape-ellipse', '丸'],
     ['connect', '接続'], ['table', '表'],
   ];
+  const TPL_CELLS = {
+    '': [['項目', '内容'], ['', ''], ['', '']],
+    inspection: [['項目', '確認', '担当', '備考'], ['', '□', '', ''], ['', '□', '', ''], ['', '□', '', '']],
+    quantity: [['品名', '規格', '数量', '単位', '備考'], ['', '', '', '', ''], ['', '', '', '', ''], ['', '', '', '', '']],
+    ky: [['作業', '危険予知', '対策', '最重点安全目標'], ['', '', '', ''], ['', '', '', '']],
+  };
+  const TPL_NAMES = { '': '表', inspection: '点検チェック', quantity: '数量表', ky: 'KY記録' };
+  // 雲マークの円弧列（lib/drawing.mjs の cloudArcs と同じ計算。辺を等分し半円弧でつなぐ）
+  function cloudArcs(x, y, w, h, arcLen = 30) {
+    const W = Math.abs(w), H = Math.abs(h);
+    const x0 = Math.min(x, x + w), y0 = Math.min(y, y + h);
+    if (!W || !H) return [];
+    const corners = [[x0, y0], [x0 + W, y0], [x0 + W, y0 + H], [x0, y0 + H], [x0, y0]];
+    const arcs = [];
+    for (let e = 0; e < 4; e++) {
+      const [ax, ay] = corners[e]; const [bx, by] = corners[e + 1];
+      const L = Math.hypot(bx - ax, by - ay);
+      const n = Math.max(1, Math.round(L / arcLen)); const step = L / n;
+      for (let i = 0; i < n; i++) {
+        const sx = ax + (bx - ax) * (i / n), sy = ay + (by - ay) * (i / n);
+        const ex = ax + (bx - ax) * ((i + 1) / n), ey = ay + (by - ay) * ((i + 1) / n);
+        arcs.push({ cx: (sx + ex) / 2, cy: (sy + ey) / 2, r: step / 2, a0: Math.atan2(sy - (sy + ey) / 2, sx - (sx + ex) / 2) });
+      }
+    }
+    return arcs;
+  }
+  // ノード中心→目標方向で輪郭と交わる点（lib/drawing.mjs の nodeBoundaryPoint と同じ計算）
+  function nodeBoundaryPoint(node, tx, ty) {
+    const cx = node.x + (node.w || 0) / 2, cy = node.y + (node.h || 0) / 2;
+    const dx = tx - cx, dy = ty - cy;
+    if (dx === 0 && dy === 0) return { x: cx, y: cy };
+    const a = Math.max(1, (node.w || 0) / 2), b = Math.max(1, (node.h || 0) / 2);
+    let t;
+    if (node.kind === 'circle') t = 1 / Math.sqrt((dx / a) ** 2 + (dy / b) ** 2);
+    else if (node.kind === 'diamond') t = 1 / (Math.abs(dx) / a + Math.abs(dy) / b);
+    else t = Math.min(dx !== 0 ? a / Math.abs(dx) : Infinity, dy !== 0 ? b / Math.abs(dy) : Infinity);
+    return { x: cx + dx * t, y: cy + dy * t };
+  }
+  // 塗り色の解決: 'transparent' は塗りなし、未指定は def
+  function fillFor(o, def) {
+    if (o.fill === 'transparent') return null;
+    return o.fill || def;
+  }
+  function tableCsv(cells) {
+    const esc = (v) => { const s = String(v ?? ''); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+    return '﻿' + cells.map((r) => r.map(esc).join(',')).join('\r\n') + '\r\n';
+  }
   const STAMPS = ['OK', 'NG', '⚠', '🚧', '🔴', '✅', '❌', '🦺'];
   const HATCHES = [['diag-up', '斜線/'], ['diag-down', '斜線\\'], ['cross', 'クロス'], ['horizontal', '横線'], ['dots', 'ドット']];
   const ARROWS = [['none', 'なし'], ['arrow', '矢印'], ['thin', '細矢印'], ['bold', '太矢印'], ['dot', '丸点'], ['slash', '斜線']];
@@ -22,7 +70,7 @@
       this.tool = 'select';
       this.selected = null;
       this.pendingNode = null;
-      this.style = { color: '#e60012', width: 'thin', lineStyle: 'solid', startStyle: 'none', endStyle: 'arrow', pattern: 'diag-up', stamp: 'OK' };
+      this.style = { color: '#e60012', width: 'thin', lineStyle: 'solid', startStyle: 'none', endStyle: 'arrow', pattern: 'diag-up', stamp: 'OK', fill: 'transparent', textColor: '#111111' };
       this.buildDom(container);
       this.bind();
       this.draw();
@@ -46,13 +94,30 @@
         <label>終点 <select class="st-end">${ARROWS.map(([v, l]) => `<option value="${v}"${v === 'arrow' ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>ハッチ <select class="st-pattern">${HATCHES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
         <label>スタンプ <select class="st-stamp">${STAMPS.map((s) => `<option>${s}</option>`).join('')}</select></label>
+        <label>塗り <select class="st-fillmode"><option value="transparent">透明（塗りなし）</option><option value="color">色で塗る</option></select> <input type="color" class="st-fill" value="#fff2b2"></label>
+        <label>文字色 <input type="color" class="st-textcolor" value="#111111"></label>
         <label>文字 <input type="text" class="st-text" placeholder="テキスト/ラベル" style="width:160px"></label>
+        <label>表テンプレ <select class="st-tpl"><option value="">なし（3×2）</option><option value="inspection">点検チェック</option><option value="quantity">数量表</option><option value="ky">KY記録</option></select></label>
         <button type="button" class="toolbtn st-del">選択を削除</button>`;
       container.appendChild(styleRow);
       this.el = {};
-      for (const k of ['color', 'width', 'line', 'start', 'end', 'pattern', 'stamp', 'text']) {
+      for (const k of ['color', 'width', 'line', 'start', 'end', 'pattern', 'stamp', 'text', 'tpl', 'fillmode', 'fill', 'textcolor']) {
         this.el[k] = styleRow.querySelector('.st-' + k);
       }
+      const onFill = () => {
+        this.style.fill = this.el.fillmode.value === 'transparent' ? 'transparent' : this.el.fill.value;
+        this.applyStyle();
+      };
+      this.el.fillmode.onchange = onFill;
+      this.el.fill.oninput = () => { this.el.fillmode.value = 'color'; onFill(); };
+      this.el.textcolor.oninput = () => { this.style.textColor = this.el.textcolor.value; this.applyStyle(); };
+      this.el.text.addEventListener('input', () => {
+        if (this.selected) {
+          if (this.selected.type === 'edge') this.selected.label = this.el.text.value;
+          else this.selected.text = this.el.text.value;
+          this.draw();
+        }
+      });
       this.el.color.oninput = () => { this.style.color = this.el.color.value; this.applyStyle(); };
       this.el.width.onchange = () => { this.style.width = this.el.width.value; this.applyStyle(); };
       this.el.line.onchange = () => { this.style.lineStyle = this.el.line.value; this.applyStyle(); };
@@ -61,25 +126,119 @@
       this.el.pattern.onchange = () => { this.style.pattern = this.el.pattern.value; this.applyStyle(); };
       this.el.stamp.onchange = () => { this.style.stamp = this.el.stamp.value; };
       styleRow.querySelector('.st-del').onclick = () => {
-        if (this.selected) { this.objects = this.objects.filter((o) => o.id !== this.selected.id); this.selected = null; this.draw(); }
+        if (this.selected) { this.objects = this.objects.filter((o) => o.id !== this.selected.id); this.selected = null; this.draw(); this.refreshTablePanel(); }
       };
       this.canvas = document.createElement('canvas');
       this.canvas.className = 'editor'; this.canvas.width = this.w; this.canvas.height = this.h;
       container.appendChild(this.canvas);
       this.ctx = this.canvas.getContext('2d');
+      // キャンバス内「表」オブジェクトのその場編集パネル
+      this.tablePanel = document.createElement('div');
+      this.tablePanel.className = 'card';
+      this.tablePanel.style.display = 'none';
+      container.appendChild(this.tablePanel);
+      this.tableFocus = null; // {r, c}
+    }
+    // 選択中の表オブジェクトをパネルで編集する（セル入力・行列追加削除・列幅・見出し行・テンプレ・CSV）
+    refreshTablePanel() {
+      const o = this.selected;
+      const panel = this.tablePanel;
+      if (!o || o.type !== 'table') { panel.style.display = 'none'; panel.innerHTML = ''; return; }
+      if (!Array.isArray(o.colWidths) || o.colWidths.length !== (o.cells[0] || []).length) {
+        const cols = Math.max(1, ...o.cells.map((r) => r.length));
+        const def = o.w / cols;
+        o.colWidths = Array.from({ length: cols }, (_, i) => (Number(o.colWidths && o.colWidths[i]) >= 20 ? o.colWidths[i] : def));
+      }
+      panel.style.display = '';
+      panel.innerHTML = '';
+      const title = document.createElement('div');
+      title.innerHTML = '<strong>表の編集</strong> <span class="muted">セルを直接書き換えできます</span>';
+      panel.appendChild(title);
+      const table = document.createElement('table'); table.className = 'grid';
+      o.cells.forEach((row, ri) => {
+        const tr = document.createElement('tr');
+        row.forEach((cell, ci) => {
+          const td = document.createElement('td');
+          if (o.header && ri === 0) td.style.background = '#eef3ff';
+          const inp = document.createElement('input'); inp.value = cell;
+          inp.style.width = Math.max(48, (o.colWidths[ci] || 80) - 8) + 'px';
+          inp.onfocus = () => { this.tableFocus = { r: ri, c: ci }; };
+          inp.oninput = () => { o.cells[ri][ci] = inp.value; this.draw(); };
+          td.appendChild(inp); tr.appendChild(td);
+        });
+        table.appendChild(tr);
+      });
+      panel.appendChild(table);
+      const ops = document.createElement('div'); ops.className = 'row'; ops.style.marginTop = '8px';
+      const mkBtn = (label, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'sub small'; b.textContent = label; b.onclick = fn; ops.appendChild(b); return b; };
+      const fr = () => (this.tableFocus ? this.tableFocus.r : o.cells.length - 1);
+      const fc = () => (this.tableFocus ? this.tableFocus.c : (o.cells[0] || []).length - 1);
+      mkBtn('行を追加', () => { o.cells.splice(fr() + 1, 0, Array(o.cells[0].length).fill('')); this.draw(); this.refreshTablePanel(); });
+      mkBtn('行を削除', () => { if (o.cells.length > 1) { o.cells.splice(fr(), 1); this.tableFocus = null; this.draw(); this.refreshTablePanel(); } });
+      mkBtn('列を追加', () => { const at = fc() + 1; o.cells.forEach((r) => r.splice(at, 0, '')); o.colWidths.splice(at, 0, 80); o.w = o.colWidths.reduce((a, b) => a + b, 0); this.draw(); this.refreshTablePanel(); });
+      mkBtn('列を削除', () => { if (o.cells[0].length > 1) { const at = fc(); o.cells.forEach((r) => r.splice(at, 1)); o.colWidths.splice(at, 1); o.w = o.colWidths.reduce((a, b) => a + b, 0); this.tableFocus = null; this.draw(); this.refreshTablePanel(); } });
+      const csvBtn = mkBtn('CSVで保存', () => {
+        const blob = new Blob([tableCsv(o.cells)], { type: 'text/csv' });
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+        a.download = (o.name || '表') + '.csv'; a.click();
+      });
+      csvBtn.style.marginLeft = '8px';
+      const headLabel = document.createElement('label');
+      const headChk = document.createElement('input'); headChk.type = 'checkbox'; headChk.checked = !!o.header;
+      headChk.onchange = () => { o.header = headChk.checked; this.draw(); this.refreshTablePanel(); };
+      headLabel.appendChild(headChk); headLabel.appendChild(document.createTextNode(' 見出し行（1行目）'));
+      ops.appendChild(headLabel);
+      panel.appendChild(ops);
+      const widths = document.createElement('div'); widths.className = 'row'; widths.style.marginTop = '6px';
+      const wlabel = document.createElement('span'); wlabel.className = 'muted'; wlabel.textContent = '列幅: ';
+      widths.appendChild(wlabel);
+      o.colWidths.forEach((w, ci) => {
+        const inp = document.createElement('input'); inp.type = 'number'; inp.min = '24'; inp.step = '4';
+        inp.value = Math.round(w); inp.style.width = '64px'; inp.title = `${ci + 1}列目`;
+        inp.onchange = () => {
+          const v = Math.max(24, Number(inp.value) || 24);
+          if (ci < o.colWidths.length - 1) { // 隣の列と合計を保ちながら変える
+            let d = v - o.colWidths[ci];
+            d = Math.max(24 - o.colWidths[ci], Math.min(o.colWidths[ci + 1] - 24, d));
+            o.colWidths[ci] += d; o.colWidths[ci + 1] -= d;
+          } else { o.colWidths[ci] = v; o.w = o.colWidths.reduce((a, b) => a + b, 0); }
+          this.draw(); this.refreshTablePanel();
+        };
+        widths.appendChild(inp);
+      });
+      const dragNote = document.createElement('span'); dragNote.className = 'muted';
+      dragNote.textContent = '（キャンバス上の列の境目ドラッグでも変えられます）';
+      widths.appendChild(dragNote);
+      panel.appendChild(widths);
+      const tplRow = document.createElement('div'); tplRow.className = 'row'; tplRow.style.marginTop = '6px';
+      const sel = document.createElement('select');
+      sel.innerHTML = '<option value="">テンプレート…</option><option value="inspection">点検チェック</option><option value="quantity">数量表</option><option value="ky">KY記録</option>';
+      tplRow.appendChild(sel);
+      const apply = document.createElement('button'); apply.type = 'button'; apply.className = 'sub small'; apply.textContent = 'テンプレートを適用（中身は置き換え）';
+      apply.onclick = () => {
+        const key = sel.value; if (!key) return;
+        if (!confirm('表の中身をテンプレートで置き換えますか？')) return;
+        o.cells = TPL_CELLS[key].map((r) => [...r]); o.name = TPL_NAMES[key];
+        const cols = o.cells[0].length; const def = o.w / cols;
+        o.colWidths = Array.from({ length: cols }, () => def);
+        this.tableFocus = null; this.draw(); this.refreshTablePanel();
+      };
+      tplRow.appendChild(apply);
+      panel.appendChild(tplRow);
     }
     applyStyle() {
       if (!this.selected) return;
       Object.assign(this.selected, {
         color: this.style.color, width: this.style.width, lineStyle: this.style.lineStyle,
         startStyle: this.style.startStyle, endStyle: this.style.endStyle, pattern: this.style.pattern,
+        fill: this.style.fill, textColor: this.style.textColor,
       });
       this.draw();
     }
     setBgImage(img) { this.bgImage = img; this.draw(); }
     loadDrawing(d) {
       this.objects = (d && d.objects) ? JSON.parse(JSON.stringify(d.objects)) : [];
-      this.selected = null; this.draw();
+      this.selected = null; this.draw(); this.refreshTablePanel();
     }
     getDrawing() {
       return { kind: this.kind, width: this.w, height: this.h, bgPhoto: this.kind === 'photo' ? 'photo' : null, objects: this.objects };
@@ -91,26 +250,68 @@
     baseObj(type, p) {
       return { id: nid(), type, x: p.x, y: p.y, x2: p.x, y2: p.y, color: this.style.color, width: this.style.width,
         lineStyle: this.style.lineStyle, startStyle: this.style.startStyle, endStyle: this.style.endStyle,
-        pattern: this.style.pattern, text: this.el.text.value || '', rotation: 0 };
+        pattern: this.style.pattern, text: this.el.text.value || '', rotation: 0,
+        fill: this.style.fill, textColor: this.style.textColor };
     }
+    isBox(o) { return o.type === 'node' || o.type === 'table' || o.type === 'rect' || o.type === 'ellipse'; }
     hit(p) {
       for (let i = this.objects.length - 1; i >= 0; i--) {
         const o = this.objects[i];
-        const cx = o.type === 'node' || o.type === 'table' ? o.x + (o.w || 0) / 2 : (o.x + o.x2) / 2;
-        const cy = o.type === 'node' || o.type === 'table' ? o.y + (o.h || 0) / 2 : (o.y + o.y2) / 2;
-        const rad = o.type === 'node' || o.type === 'table' ? Math.max(o.w || 0, o.h || 0) / 2 + 8 : 44;
+        const cx = this.isBox(o) ? o.x + (o.w || 0) / 2 : (o.x + o.x2) / 2;
+        const cy = this.isBox(o) ? o.y + (o.h || 0) / 2 : (o.y + o.y2) / 2;
+        const rad = this.isBox(o) ? Math.max(o.w || 0, o.h || 0) / 2 + 8 : 44;
         if (Math.hypot(p.x - cx, p.y - cy) <= rad) return o;
       }
       return null;
+    }
+    syncStyleFrom(o) {
+      if (!o) return;
+      this.style.color = o.color || this.style.color;
+      this.style.width = o.width || 'thin';
+      this.style.lineStyle = o.lineStyle || 'solid';
+      this.el.color.value = this.style.color;
+      this.el.width.value = this.style.width;
+      this.el.line.value = this.style.lineStyle;
+      if (o.startStyle) this.el.start.value = o.startStyle;
+      if (o.endStyle) this.el.end.value = o.endStyle;
+      if (o.pattern) this.el.pattern.value = o.pattern;
+      if (o.fill === 'transparent' || o.fill) {
+        this.style.fill = o.fill;
+        this.el.fillmode.value = o.fill === 'transparent' ? 'transparent' : 'color';
+        if (o.fill !== 'transparent') this.el.fill.value = o.fill;
+      }
+      if (o.textColor) { this.style.textColor = o.textColor; this.el.textcolor.value = o.textColor; }
+      this.el.text.value = o.type === 'edge' ? (o.label || '') : (o.text || '');
+    }
+    // 選択中オブジェクト右下のリサイズハンドルに当たっているか
+    onResizeHandle(p) {
+      const o = this.selected;
+      if (!o || !this.isBox(o)) return false;
+      return Math.abs(p.x - (o.x + o.w)) <= 12 && Math.abs(p.y - (o.y + o.h)) <= 12;
+    }
+    // 選択中の表の列の境目に当たっているか（当たれば列番号を返す）
+    tableColBorder(p) {
+      const o = this.selected;
+      if (!o || o.type !== 'table' || !Array.isArray(o.colWidths)) return -1;
+      if (p.y < o.y || p.y > o.y + o.h) return -1;
+      let x = o.x;
+      for (let i = 0; i < o.colWidths.length - 1; i++) {
+        x += o.colWidths[i];
+        if (Math.abs(p.x - x) <= 6) return i;
+      }
+      return -1;
     }
     bind() {
       let drag = null; let drawing = null;
       this.canvas.addEventListener('pointerdown', (ev) => {
         const p = this.pos(ev);
         if (this.tool === 'select') {
+          if (this.onResizeHandle(p)) { drag = { resize: true, o: this.selected }; return; }
+          const col = this.tableColBorder(p);
+          if (col >= 0) { drag = { col: true, o: this.selected, index: col, lastX: p.x }; return; }
           const o = this.hit(p); this.selected = o;
-          if (o) drag = { o, dx: p.x - o.x, dy: p.y - o.y, dx2: p.x - o.x2, dy2: p.y - o.y2 };
-          this.draw(); return;
+          if (o) { drag = { o, dx: p.x - o.x, dy: p.y - o.y, dx2: p.x - o.x2, dy2: p.y - o.y2 }; this.syncStyleFrom(o); }
+          this.draw(); this.refreshTablePanel(); return;
         }
         if (this.tool === 'connect') {
           const o = this.hit(p);
@@ -134,17 +335,44 @@
         if (this.tool === 'stamp') { const o = this.baseObj('stamp', p); o.stamp = this.style.stamp; o.size = 30; this.objects.push(o); this.selected = o; this.draw(); return; }
         if (this.tool === 'text') { const o = this.baseObj('text', p); o.size = 20; this.objects.push(o); this.selected = o; this.draw(); return; }
         if (this.tool === 'table') {
-          const o = this.baseObj('table', p); o.w = 340; o.h = 150; o.name = '表';
-          o.cells = [['項目', '内容'], ['', ''], ['', '']];
-          this.objects.push(o); this.selected = o; this.draw(); return;
+          const key = this.el.tpl.value || '';
+          const o = this.baseObj('table', p);
+          o.cells = TPL_CELLS[key].map((r) => [...r]); o.name = TPL_NAMES[key];
+          o.header = key !== '';
+          const cols = o.cells[0].length;
+          o.w = Math.max(240, cols * 90); o.h = 40 * o.cells.length;
+          o.colWidths = Array.from({ length: cols }, () => o.w / cols);
+          this.objects.push(o); this.selected = o; this.syncStyleFrom(o);
+          this.draw(); this.refreshTablePanel(); return;
         }
-        // 2点系・自由線
-        drawing = this.baseObj(this.tool === 'freehand' ? 'freehand' : this.tool, p);
+        // 2点系・自由線・四角／丸
+        const type = this.tool === 'freehand' ? 'freehand' : this.tool.startsWith('shape-') ? this.tool.slice(6) : this.tool;
+        drawing = this.baseObj(type, p);
         if (drawing.type === 'freehand') drawing.points = [p];
+        if (drawing.type === 'rect' || drawing.type === 'ellipse') { drawing.w = 0; drawing.h = 0; }
         this.objects.push(drawing); this.selected = drawing;
       });
       this.canvas.addEventListener('pointermove', (ev) => {
         const p = this.pos(ev);
+        if (drag && drag.resize) {
+          const o = drag.o;
+          o.w = Math.max(20, p.x - o.x); o.h = Math.max(16, p.y - o.y);
+          o.x2 = o.x + o.w; o.y2 = o.y + o.h;
+          if (o.type === 'table' && Array.isArray(o.colWidths)) {
+            const total = o.colWidths.reduce((a, b) => a + b, 0) || 1;
+            o.colWidths = o.colWidths.map((w) => (w / total) * o.w);
+          }
+          this.draw(); return;
+        }
+        if (drag && drag.col) {
+          const o = drag.o; const i = drag.index;
+          const delta = p.x - drag.lastX;
+          const MIN = 24;
+          const d = Math.max(MIN - o.colWidths[i], Math.min(o.colWidths[i + 1] - MIN, delta));
+          o.colWidths[i] += d; o.colWidths[i + 1] -= d;
+          drag.lastX = p.x;
+          this.draw(); return;
+        }
         if (drag) {
           drag.o.x = p.x - drag.dx; drag.o.y = p.y - drag.dy;
           drag.o.x2 = p.x - drag.dx2; drag.o.y2 = p.y - drag.dy2;
@@ -153,11 +381,23 @@
         }
         if (drawing) {
           if (drawing.type === 'freehand') drawing.points.push(p);
-          else { drawing.x2 = p.x; drawing.y2 = p.y; }
+          else if (drawing.type === 'rect' || drawing.type === 'ellipse') {
+            drawing.w = p.x - drawing.x; drawing.h = p.y - drawing.y;
+            drawing.x2 = p.x; drawing.y2 = p.y;
+          } else { drawing.x2 = p.x; drawing.y2 = p.y; }
           this.draw();
         }
       });
-      const up = () => { drag = null; drawing = null; };
+      const up = () => {
+        if (drawing && (drawing.type === 'rect' || drawing.type === 'ellipse')) {
+          if (drawing.w < 0) { drawing.x += drawing.w; drawing.w = -drawing.w; }
+          if (drawing.h < 0) { drawing.y += drawing.h; drawing.h = -drawing.h; }
+          drawing.x2 = drawing.x + drawing.w; drawing.y2 = drawing.y + drawing.h;
+          this.draw();
+        }
+        drag = null; drawing = null;
+        this.refreshTablePanel();
+      };
       this.canvas.addEventListener('pointerup', up);
       this.canvas.addEventListener('pointerleave', up);
     }
@@ -173,7 +413,12 @@
         c.save(); c.strokeStyle = '#1a73e8'; c.setLineDash([6, 4]); c.lineWidth = 2;
         const x = Math.min(o.x, o.x2) - 8, y = Math.min(o.y, o.y2) - 8;
         const w = Math.max(Math.abs(o.x2 - o.x), o.w || 0) + 16, h = Math.max(Math.abs(o.y2 - o.y), o.h || 0) + 16;
-        c.strokeRect(x, y, w, h); c.restore();
+        c.strokeRect(x, y, w, h);
+        if (this.isBox(o)) { // 右下リサイズハンドル
+          c.setLineDash([]); c.fillStyle = '#1a73e8';
+          c.fillRect(o.x + o.w - 6, o.y + o.h - 6, 12, 12);
+        }
+        c.restore();
       }
     }
     strokeSetup(c, o) {
@@ -221,32 +466,52 @@
         case 'arrow': this.lineWithEnds(c, o); break;
         case 'leader': {
           this.lineWithEnds(c, o);
-          this.drawText(c, o.text, Math.max(o.x, o.x2) + 8, Math.min(o.y, o.y2), 18, '#111');
+          this.drawText(c, o.text, Math.max(o.x, o.x2) + 8, Math.min(o.y, o.y2), 18, o.textColor || '#111');
           break;
         }
         case 'range': case 'dimension': {
           this.lineWithEnds(c, { ...o, startStyle: o.startStyle === 'none' ? 'slash' : o.startStyle, endStyle: o.endStyle === 'none' ? 'slash' : o.endStyle });
-          this.drawText(c, o.text, (o.x + o.x2) / 2, Math.min(o.y, o.y2) - 8, 18, '#111');
+          this.drawText(c, o.text, (o.x + o.x2) / 2, Math.min(o.y, o.y2) - 8, 18, o.textColor || '#111');
           break;
         }
         case 'balloon': {
-          this.strokeSetup(c, o); c.fillStyle = '#fff';
+          this.strokeSetup(c, o);
           const w = Math.max(90, (o.text || '').length * 19 + 20), h = 40;
-          c.beginPath(); c.roundRect(o.x, o.y - h, w, h, 10); c.fill(); c.stroke();
-          c.fillStyle = '#111'; c.font = '17px sans-serif'; c.fillText(o.text || 'メモ', o.x + 9, o.y - 14);
+          const bf = fillFor(o, '#ffffff');
+          c.beginPath(); c.roundRect(o.x, o.y - h, w, h, 10);
+          if (bf) { c.fillStyle = bf; c.fill(); }
+          c.stroke();
+          c.fillStyle = o.textColor || '#111'; c.font = '17px sans-serif'; c.fillText(o.text || 'メモ', o.x + 9, o.y - 14);
           break;
         }
         case 'cloud': {
+          // CAD風リビジョンクラウド: 辺を等分し、各区間を半円弧でつないで外側に膨らませる
           this.strokeSetup(c, o);
           const x = Math.min(o.x, o.x2), y = Math.min(o.y, o.y2), w = Math.abs(o.x2 - o.x), h = Math.abs(o.y2 - o.y);
+          const arcs = cloudArcs(x, y, w, h, 30);
+          if (arcs.length) {
+            c.beginPath();
+            c.moveTo(arcs[0].cx + arcs[0].r * Math.cos(arcs[0].a0), arcs[0].cy + arcs[0].r * Math.sin(arcs[0].a0));
+            for (const a of arcs) c.arc(a.cx, a.cy, a.r, a.a0, a.a0 + Math.PI, false);
+            c.closePath(); c.stroke();
+          }
+          this.drawText(c, o.text, x + 6, y + h + 24, 17, o.textColor || '#111');
+          break;
+        }
+        case 'rect': case 'ellipse': {
+          this.strokeSetup(c, o);
+          const x = Math.min(o.x, o.x + (o.w || 0)), y = Math.min(o.y, o.y + (o.h || 0));
+          const w = Math.abs(o.w || 0), h = Math.abs(o.h || 0);
+          const f = fillFor(o, null);
           c.beginPath();
-          const r = 16;
-          for (let t = 0; t <= w; t += r) { c.arc(x + t + r / 2, y, r / 2 + 4, Math.PI, 0); }
-          for (let t = 0; t <= h; t += r) { c.arc(x + w, y + t + r / 2, r / 2 + 4, -Math.PI / 2, Math.PI / 2); }
-          for (let t = w; t >= 0; t -= r) { c.arc(x + t - r / 2, y + h, r / 2 + 4, 0, Math.PI); }
-          for (let t = h; t >= 0; t -= r) { c.arc(x, y + t - r / 2, r / 2 + 4, Math.PI / 2, Math.PI * 1.5); }
+          if (o.type === 'ellipse') c.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+          else c.rect(x, y, w, h);
+          if (f) { c.fillStyle = f; c.fill(); }
           c.stroke();
-          this.drawText(c, o.text, x + 6, y + h + 24, 17, '#111');
+          if (o.text) {
+            c.fillStyle = o.textColor || '#111'; c.font = '16px sans-serif'; c.textAlign = 'center';
+            c.fillText(o.text, x + w / 2, y + h / 2 + 5); c.textAlign = 'left';
+          }
           break;
         }
         case 'hatch': {
@@ -262,38 +527,53 @@
           this.strokeSetup(c, o); c.strokeRect(x, y, w, h);
           break;
         }
-        case 'text': c.font = `${o.size || 20}px sans-serif`; c.fillStyle = o.color; c.fillText(o.text || 'テキスト', o.x, o.y); break;
+        case 'text': c.font = `${o.size || 20}px sans-serif`; c.fillStyle = o.textColor || o.color; c.fillText(o.text || 'テキスト', o.x, o.y); break;
         case 'stamp': c.font = `${o.size || 30}px sans-serif`; c.fillText(o.stamp || 'OK', o.x, o.y); break;
         case 'node': {
-          this.strokeSetup(c, o); c.fillStyle = '#fff';
+          this.strokeSetup(c, o);
+          const nf = fillFor(o, '#ffffff');
           c.beginPath();
           if (o.kind === 'circle') c.ellipse(o.x + o.w / 2, o.y + o.h / 2, o.w / 2, o.h / 2, 0, 0, Math.PI * 2);
           else if (o.kind === 'diamond') { c.moveTo(o.x + o.w / 2, o.y); c.lineTo(o.x + o.w, o.y + o.h / 2); c.lineTo(o.x + o.w / 2, o.y + o.h); c.lineTo(o.x, o.y + o.h / 2); c.closePath(); }
           else c.rect(o.x, o.y, o.w, o.h);
-          c.fill(); c.stroke();
-          c.fillStyle = '#111'; c.font = '16px sans-serif'; c.textAlign = 'center';
+          if (nf) { c.fillStyle = nf; c.fill(); }
+          c.stroke();
+          c.fillStyle = o.textColor || '#111'; c.font = '16px sans-serif'; c.textAlign = 'center';
           c.fillText(o.text || '', o.x + o.w / 2, o.y + o.h / 2 + 5); c.textAlign = 'left';
           break;
         }
         case 'edge': {
           const a = this.objects.find((n) => n.id === o.from); const b = this.objects.find((n) => n.id === o.to);
           if (a && b) {
-            const line = { ...o, x: a.x + (a.w || 0) / 2, y: a.y + (a.h || 0) / 2, x2: b.x + (b.w || 0) / 2, y2: b.y + (b.h || 0) / 2, endStyle: 'arrow' };
+            // 中心同士ではなく、両ノードの輪郭上の点同士を結ぶ（線が文字に重ならない）
+            const ac = { x: a.x + (a.w || 0) / 2, y: a.y + (a.h || 0) / 2 };
+            const bc = { x: b.x + (b.w || 0) / 2, y: b.y + (b.h || 0) / 2 };
+            const p1 = nodeBoundaryPoint(a, bc.x, bc.y);
+            const p2 = nodeBoundaryPoint(b, ac.x, ac.y);
+            const line = { ...o, x: p1.x, y: p1.y, x2: p2.x, y2: p2.y, endStyle: 'arrow' };
             this.lineWithEnds(c, line);
-            if (o.label) this.drawText(c, o.label, (line.x + line.x2) / 2, (line.y + line.y2) / 2 - 6, 15, '#111');
+            if (o.label) this.drawText(c, o.label, (line.x + line.x2) / 2, (line.y + line.y2) / 2 - 6, 15, o.textColor || '#111');
           }
           break;
         }
         case 'table': {
           const rows = o.cells || [['']]; const cols = Math.max(...rows.map((r) => r.length));
-          const cw = o.w / cols, ch = o.h / rows.length;
+          const widths = (Array.isArray(o.colWidths) && o.colWidths.length === cols)
+            ? o.colWidths : rows[0].map(() => o.w / cols);
+          const ch = o.h / rows.length;
           c.fillStyle = '#fff'; c.fillRect(o.x, o.y, o.w, o.h);
           c.strokeStyle = '#333'; c.lineWidth = 1.5; c.setLineDash([]);
-          rows.forEach((row, ri) => row.forEach((cell, ci) => {
-            c.strokeRect(o.x + ci * cw, o.y + ri * ch, cw, ch);
-            c.fillStyle = '#111'; c.font = '13px sans-serif';
-            c.fillText(String(cell).slice(0, 12), o.x + ci * cw + 4, o.y + ri * ch + ch / 2 + 4);
-          }));
+          rows.forEach((row, ri) => {
+            let cx = o.x;
+            row.forEach((cell, ci) => {
+              const cw = widths[ci];
+              if (o.header && ri === 0) { c.fillStyle = '#eef3ff'; c.fillRect(cx, o.y + ri * ch, cw, ch); }
+              c.strokeRect(cx, o.y + ri * ch, cw, ch);
+              c.fillStyle = o.textColor || '#111'; c.font = (o.header && ri === 0 ? 'bold ' : '') + '13px sans-serif';
+              c.fillText(String(cell).slice(0, 12), cx + 4, o.y + ri * ch + ch / 2 + 4);
+              cx += cw;
+            });
+          });
           break;
         }
         case 'freehand': {
