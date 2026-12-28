@@ -200,5 +200,15 @@
 
   const EMOJIS = ['😀', '😄', '😆', '😊', '😉', '😍', '🤔', '😴', '😷', '🤒', '🥶', '🥵', '😱', '😭', '😡', '👍', '👎', '👏', '🙏', '👀', '🦺', '⛑️', '🧤', '🥾', '🔧', '🔨', '🪜', '🚧', '⚠️', '⛔', '🚫', '🔥', '💧', '⚡', '📷', '📞', '📝', '📋', '📌', '📍', '🚑', '🚒', '🚚', '🏗️', '🏠', '🌞', '🌧️', '❄️', '⭐', '❤️', '✅', '❌', '⭕', '🔴', '🟢', '🟡', '🔵'];
 
-  window.MEMO_PARTS = { LINE_STYLES, ARROW_STYLES, HATCH_PATTERNS, STAMPS, STAMP_CATS, EMOJIS };
+  // 描画ツールのカテゴリ別リスト（エディタのツールパネル用。test が構成を検証する）
+  const TOOL_GROUPS = [
+    { id: 'edit', name: '選択・編集', tools: [['select', '選択/移動']] },
+    { id: 'shapes', name: '図形', tools: [['node-rect', 'ノード四角'], ['node-circle', 'ノード丸'], ['node-diamond', 'ノードひし形'], ['shape-rect', '四角'], ['shape-ellipse', '丸']] },
+    { id: 'lines', name: '線・矢印', tools: [['line', '直線'], ['arrow', '矢印'], ['leader', '引き出し線'], ['connect', '接続']] },
+    { id: 'notes', name: '注記', tools: [['pin', 'ピン'], ['balloon', '吹き出し'], ['text', 'テキスト'], ['stamp', 'スタンプ']] },
+    { id: 'areas', name: '範囲・寸法', tools: [['cloud', '雲マーク'], ['hatch', 'ハッチ'], ['range', '範囲線'], ['dimension', '寸法線']] },
+    { id: 'misc', name: 'その他', tools: [['freehand', '手書き'], ['table', '表']] },
+  ];
+
+  window.MEMO_PARTS = { LINE_STYLES, ARROW_STYLES, HATCH_PATTERNS, STAMPS, STAMP_CATS, EMOJIS, TOOL_GROUPS };
 })();

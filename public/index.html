@@ -24,6 +24,10 @@ nav.tabs button.on{color:var(--green);font-weight:700;border-top:3px solid var(-
 canvas.editor{width:100%;max-width:900px;background:#fff;border:1px solid #999;border-radius:8px;touch-action:none}
 .toolbtn{background:#e9ecef;color:#111;min-height:44px;padding:8px 10px;font-size:14px}
 .toolbtn.on{background:var(--green);color:#fff}
+.tool-panel,.style-panel{background:#eef2f6;border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.tool-group{font-size:12px;font-weight:700;color:var(--muted);margin:10px 0 4px}
+.tool-group:first-child{margin-top:2px}
+.curtool{font-weight:700}
 table.grid{border-collapse:collapse}table.grid td{border:1px solid #bbb;padding:2px}
 table.grid input{width:100%;border:0;font-size:14px;padding:6px;min-width:70px}
 img.thumb{max-width:180px;border:1px solid var(--line);border-radius:8px}
@@ -109,7 +113,7 @@ img.thumb{max-width:180px;border:1px solid var(--line);border-radius:8px}
     <label>追加するユーザー名（半角英数字・_ . -、3〜32文字）<input type="text" id="adminNewName" autocomplete="off"></label>
     <div class="row"><button id="adminAddBtn" type="button">ユーザーを追加</button></div>
     <p class="muted" id="adminOnce"></p>
-    <p class="muted">初期パスワードは追加・リセットの応答で1回だけ表示します。必ずその場で本人へ渡してください（サーバーにはハッシュだけ保存します）。自己登録は初期設定OFFで、管理者が .env の SELF_REGISTER=1 にした時だけ有効になります。</p>
+    <p class="muted">初期パスワードは追加・リセットの応答で1回だけ表示します。必ずその場で本人へ渡してください（サーバーにはハッシュだけ保存します）。自己登録は標準で有効です（止める場合は .env の SELF_REGISTER=0）。一般アカウントは最終ログイン（未ログインの場合は作成日）から90日使われないと、メモ・添付ファイルごと自動削除されます（初期管理者は対象外）。</p>
   </div>
 </section>
 </main>

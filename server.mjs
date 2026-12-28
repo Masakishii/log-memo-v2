@@ -10,7 +10,7 @@ import { MemoryStore, PgStore, clampKeep, emptyState, memoTags } from './lib/sto
 import { normalizeDrawing } from './lib/drawing.mjs';
 import { runFlow } from './lib/flow.mjs';
 import { organizeWithAi } from './lib/ai.mjs';
-import { hashPassword, verifyPassword, validUsername, validPassword, generatePassword, publicUser } from './lib/users.mjs';
+import { hashPassword, verifyPassword, validUsername, validPassword, generatePassword, publicUser, staleRefTime, STALE_MS } from './lib/users.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 for (const envPath of [path.join(here, '.env')]) {
@@ -21,8 +21,9 @@ for (const envPath of [path.join(here, '.env')]) {
   }
 }
 
-export const VERSION = 'log-memo-v2-many-20261228';
-const SELF_REGISTER = process.env.SELF_REGISTER === '1'; // 自己登録は初期設定OFF。管理者が .env で 1 にした時だけ許可
+export const VERSION = 'log-memo-v2-tools-20261228';
+const SELF_REGISTER = process.env.SELF_REGISTER !== '0'; // 自己登録は標準ON。管理者が止める場合は .env で SELF_REGISTER=0
+const PURGE_INTERVAL_MS = 24 * 60 * 60 * 1000; // 90日未使用アカウント削除の実行間隔（1日1回）
 const PORT = Number(process.env.LOG_MEMO_V2_PORT || 3012);
 const HOST = process.env.LOG_MEMO_V2_HOST || '127.0.0.1';
 const API_KEY = process.env.LOG_MEMO_V2_API_KEY || '';
@@ -165,7 +166,8 @@ button{width:100%;padding:11px;border:0;border-radius:8px;background:#146c43;col
 <h1>log-memo v2 新規登録</h1>${error ? `<p class="error">${error}</p>` : ''}
 <form method="post" action="/register"><label>ユーザー名（半角英数字・_ . -、3〜32文字）<input name="username" autocomplete="username" required></label>
 <label>パスワード（8文字以上）<input name="password" type="password" autocomplete="new-password" required></label>
-<button type="submit">登録</button></form></main></body></html>`;
+<button type="submit">登録</button></form>
+<p style="font-size:13px;color:#666">アカウントは最終ログイン（未ログインの場合は作成日）から90日間使われないと、メモ・写真ごと自動で削除されます。</p></main></body></html>`;
 }
 function readIndexHtml() {
   try { return fs.readFileSync(path.join(here, 'public', 'index.html'), 'utf8'); }
@@ -231,6 +233,21 @@ await store.init();
   if (bootstrapAdmin) await store.assignOrphanMemos(bootstrapAdmin.id);
 }
 
+// 90日未使用アカウントの自動削除（初期管理者は対象外。メモ・添付も一緒に消える）。
+// 起動時と1日1回実行し、削除件数だけをログに出す（秘密情報は出さない）
+async function purgeStaleAccounts() {
+  try {
+    const n = await store.purgeStaleUsers(bootstrapAdmin ? bootstrapAdmin.id : null);
+    if (n > 0) console.log(`log-memo-v2: 90日未使用アカウントを ${n} 件削除しました`);
+    return n;
+  } catch { return 0; }
+}
+await purgeStaleAccounts();
+if (process.env.NO_LISTEN !== '1') {
+  const purgeTimer = setInterval(purgeStaleAccounts, PURGE_INTERVAL_MS);
+  purgeTimer.unref();
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const ip = String(req.headers['cf-connecting-ip'] || req.socket.remoteAddress || 'unknown');
@@ -265,6 +282,11 @@ const server = http.createServer(async (req, res) => {
         return sendHtml(req, res, 401, loginPage('ログインできませんでした。'));
       }
       loginFailures.delete(lockKey);
+      // 最終ログイン日時とログイン回数を更新する（90日削除の基準と利用状況の集計用）
+      await store.updateUser(user.id, {
+        lastLoginAt: new Date().toISOString(),
+        loginCount: (user.loginCount || 0) + 1,
+      });
       return redirect(res, '/', { 'Set-Cookie': makeSessionCookie(req, user.id) });
     }
     if (url.pathname === '/register' && (req.method === 'GET' || req.method === 'POST')) {
@@ -313,6 +335,29 @@ const server = http.createServer(async (req, res) => {
         if (user.role !== 'admin') return send(req, res, 403, { error: 'admin only' });
         if (url.pathname === '/api/admin/users' && req.method === 'GET') {
           return send(req, res, 200, { users: (await store.listUsers()).map(publicUser) });
+        }
+        // 利用状況（管理者のみ）: ユーザーごとの作成日・最終ログイン・ログイン回数・
+        // メモ件数・最終投稿日時・添付件数・90日未使用までの残り日数をサーバー側で集計する
+        if (url.pathname === '/api/admin/usage' && req.method === 'GET') {
+          const now = Date.now();
+          const usage = [];
+          for (const u of await store.listUsers()) {
+            const memos = await store.list(u.id);
+            const lastMemo = memos.reduce((acc, m) => {
+              const t = new Date(m.updatedAt || m.createdAt || 0).getTime();
+              return Number.isFinite(t) && t > acc ? t : acc;
+            }, 0);
+            const isProtected = bootstrapAdmin && u.id === bootstrapAdmin.id;
+            usage.push({
+              ...publicUser(u),
+              memoCount: memos.length,
+              attachmentCount: memos.reduce((n, m) => n + (m.attachments?.length || 0), 0),
+              lastMemoAt: lastMemo ? new Date(lastMemo).toISOString() : null,
+              daysLeft: isProtected ? null : Math.max(0, Math.ceil((staleRefTime(u) + STALE_MS - now) / 86400000)),
+              isProtected: Boolean(isProtected),
+            });
+          }
+          return send(req, res, 200, { users: usage, staleDays: 90 });
         }
         if (url.pathname === '/api/admin/users' && req.method === 'POST') {
           const data = await readJson(req);
@@ -448,4 +493,4 @@ if (process.env.NO_LISTEN !== '1') {
     console.log(`log-memo-v2 listening on http://${HOST}:${PORT} (store=${STORE_MODE}, version=${VERSION})`);
   });
 }
-export { server, store };
+export { server, store, purgeStaleAccounts };

@@ -264,11 +264,24 @@ async function initAccount() {
 }
 async function loadAdminUsers() {
   const { users } = await api('/api/admin/users');
+  let usageById = {};
+  try {
+    const { users: usage } = await api('/api/admin/usage');
+    usageById = Object.fromEntries(usage.map((x) => [x.id, x]));
+  } catch { /* 利用状況が取れない場合は基本情報だけ出す */ }
   const box = $('adminUserList'); box.innerHTML = '';
+  const fmt = (t) => (t ? new Date(t).toLocaleString('ja-JP') : '—');
   for (const u of users) {
     const row = document.createElement('div'); row.className = 'row';
     const label = document.createElement('span');
-    label.textContent = `${u.username}（${u.role === 'admin' ? '管理者' : '一般'}）${u.disabled ? '・無効化中' : ''}`;
+    const s = usageById[u.id];
+    const last = u.lastLoginAt ? `最終ログイン ${fmt(u.lastLoginAt)}` : '未ログイン';
+    let text = `${u.username}（${u.role === 'admin' ? '管理者' : '一般'}）${u.disabled ? '・無効化中' : ''} / 作成 ${fmt(u.createdAt)} / ${last} / ログイン${u.loginCount || 0}回`;
+    if (s) {
+      text += ` / メモ${s.memoCount}件 / 最終投稿 ${fmt(s.lastMemoAt)} / 添付${s.attachmentCount}件`;
+      text += s.isProtected ? ' / 90日削除の対象外' : ` / 90日未使用まであと${s.daysLeft}日`;
+    }
+    label.textContent = text;
     row.appendChild(label);
     const dis = document.createElement('button'); dis.type = 'button'; dis.className = 'sub small';
     dis.textContent = u.disabled ? '有効化' : '無効化';

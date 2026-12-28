@@ -1,13 +1,5 @@
 // 描画エディタ（写真編集・豆図簡易版 共通）Canvas方式。オブジェクトはJSONで保持し再編集可能。
 (function () {
-  const TOOLS = [
-    ['select', '選択/移動'], ['pin', 'ピン'], ['arrow', '矢印'], ['balloon', '吹き出し'],
-    ['leader', '引き出し線'], ['cloud', '雲マーク'], ['hatch', 'ハッチ'], ['range', '範囲線'],
-    ['dimension', '寸法線'], ['text', 'テキスト'], ['stamp', 'スタンプ'], ['freehand', '手書き'],
-    ['node-rect', 'ノード四角'], ['node-circle', 'ノード丸'], ['node-diamond', 'ノードひし形'],
-    ['shape-rect', '四角'], ['shape-ellipse', '丸'],
-    ['connect', '接続'], ['table', '表'],
-  ];
   const TPL_CELLS = {
     '': [['項目', '内容'], ['', ''], ['', '']],
     inspection: [['項目', '確認', '担当', '備考'], ['', '□', '', ''], ['', '□', '', ''], ['', '□', '', '']],
@@ -61,7 +53,19 @@
     ARROW_STYLES: [['none', 'なし'], ['arrow', '矢印'], ['thin', '細矢印'], ['bold', '太矢印'], ['dot', '丸点'], ['slash', '斜線']].map(([id, name]) => ({ id, name })),
     HATCH_PATTERNS: [['diag-up', '斜線/'], ['diag-down', '斜線\\'], ['cross', 'クロス'], ['horizontal', '横線'], ['dots', 'ドット']].map(([id, name]) => ({ id, name })),
     STAMPS: [], STAMP_CATS: [], EMOJIS: [],
+    TOOL_GROUPS: [
+      { id: 'edit', name: '選択・編集', tools: [['select', '選択/移動']] },
+      { id: 'shapes', name: '図形', tools: [['node-rect', 'ノード四角'], ['node-circle', 'ノード丸'], ['node-diamond', 'ノードひし形'], ['shape-rect', '四角'], ['shape-ellipse', '丸']] },
+      { id: 'lines', name: '線・矢印', tools: [['line', '直線'], ['arrow', '矢印'], ['leader', '引き出し線'], ['connect', '接続']] },
+      { id: 'notes', name: '注記', tools: [['pin', 'ピン'], ['balloon', '吹き出し'], ['text', 'テキスト'], ['stamp', 'スタンプ']] },
+      { id: 'areas', name: '範囲・寸法', tools: [['cloud', '雲マーク'], ['hatch', 'ハッチ'], ['range', '範囲線'], ['dimension', '寸法線']] },
+      { id: 'misc', name: 'その他', tools: [['freehand', '手書き'], ['table', '表']] },
+    ],
   };
+  // ツールはカテゴリ別リスト（TOOL_GROUPS）から組み立てる。パネル内にグループ見出し付きで並べる
+  const TOOL_GROUPS = PARTS.TOOL_GROUPS;
+  const TOOL_LABEL = {};
+  for (const g of TOOL_GROUPS) for (const [id, label] of g.tools) TOOL_LABEL[id] = label;
   const LINE_DASH = {};
   for (const s of PARTS.LINE_STYLES) LINE_DASH[s.id] = s.dash || [];
   const HATCHES = PARTS.HATCH_PATTERNS.map((p) => [p.id, p.name]);
@@ -171,17 +175,53 @@
       this.bind();
       this.draw();
     }
+    setTool(id) {
+      this.tool = id;
+      this.container.querySelectorAll('.toolbtn[data-tool]').forEach((x) => x.classList.toggle('on', x.dataset.tool === id));
+      if (this.elCurTool) this.elCurTool.textContent = TOOL_LABEL[id] || id;
+      if (id !== 'stamp') this.toggleToolPanel(false);
+    }
+    toggleToolPanel(open) {
+      if (!this.toolPanel) return;
+      const show = open !== undefined ? open : this.toolPanel.style.display === 'none';
+      this.toolPanel.style.display = show ? '' : 'none';
+    }
+    toggleStylePanel(open) {
+      if (!this.stylePanel) return;
+      const show = open !== undefined ? open : this.stylePanel.style.display === 'none';
+      this.stylePanel.style.display = show ? '' : 'none';
+    }
     buildDom(container) {
+      this.container = container;
       container.innerHTML = '';
-      const tools = document.createElement('div'); tools.className = 'row';
-      for (const [id, label] of TOOLS) {
-        const b = document.createElement('button'); b.type = 'button'; b.className = 'toolbtn'; b.textContent = label;
-        b.dataset.tool = id; if (id === 'select') b.classList.add('on');
-        b.onclick = () => { this.tool = id; tools.querySelectorAll('.toolbtn').forEach((x) => x.classList.toggle('on', x === b)); };
-        tools.appendChild(b);
+      // ツールバー: 常時表示は「現在のツール」「スタイル開閉」だけに絞り、キャンバスを広く使う
+      const bar = document.createElement('div'); bar.className = 'row'; bar.style.marginBottom = '6px';
+      const toolBtn = document.createElement('button'); toolBtn.type = 'button'; toolBtn.className = 'toolbtn';
+      this.elCurTool = document.createElement('span'); this.elCurTool.className = 'curtool'; this.elCurTool.textContent = TOOL_LABEL[this.tool] || this.tool;
+      toolBtn.appendChild(document.createTextNode('🧰 ツール: ')); toolBtn.appendChild(this.elCurTool);
+      toolBtn.onclick = () => this.toggleToolPanel();
+      const styleBtn = document.createElement('button'); styleBtn.type = 'button'; styleBtn.className = 'toolbtn'; styleBtn.textContent = '🎨 スタイル';
+      styleBtn.onclick = () => this.toggleStylePanel();
+      bar.appendChild(toolBtn); bar.appendChild(styleBtn);
+      container.appendChild(bar);
+      // ツールパネル: カテゴリ別リスト（グループ見出し付き、開閉式）
+      const toolPanel = document.createElement('div'); toolPanel.className = 'tool-panel'; toolPanel.style.display = 'none';
+      this.toolPanel = toolPanel;
+      for (const g of TOOL_GROUPS) {
+        const head = document.createElement('div'); head.className = 'tool-group'; head.textContent = g.name;
+        toolPanel.appendChild(head);
+        const row = document.createElement('div'); row.className = 'row';
+        for (const [id, label] of g.tools) {
+          const b = document.createElement('button'); b.type = 'button'; b.className = 'toolbtn'; b.textContent = label;
+          b.dataset.tool = id; if (id === this.tool) b.classList.add('on');
+          b.onclick = () => this.setTool(id);
+          row.appendChild(b);
+        }
+        toolPanel.appendChild(row);
       }
-      container.appendChild(tools);
-      const styleRow = document.createElement('div'); styleRow.className = 'row'; styleRow.style.margin = '8px 0';
+      container.appendChild(toolPanel);
+      const styleRow = document.createElement('div'); styleRow.className = 'row style-panel'; styleRow.style.margin = '8px 0'; styleRow.style.display = 'none';
+      this.stylePanel = styleRow;
       styleRow.innerHTML = `
         <label>色 <input type="color" class="st-color" value="#e60012"></label>
         <label>太さ <select class="st-width"><option value="thin">細</option><option value="medium">中</option></select></label>
@@ -219,7 +259,7 @@
       this.el.start.onchange = () => { this.style.startStyle = this.el.start.value; this.applyStyle(); };
       this.el.end.onchange = () => { this.style.endStyle = this.el.end.value; this.applyStyle(); };
       this.el.pattern.onchange = () => { this.style.pattern = this.el.pattern.value; this.applyStyle(); };
-      this.buildStampPicker(container);
+      this.buildStampPicker(toolPanel);
       styleRow.querySelector('.st-del').onclick = () => {
         if (this.selected) { this.objects = this.objects.filter((o) => o.id !== this.selected.id); this.selected = null; this.draw(); this.refreshTablePanel(); }
       };
@@ -234,19 +274,22 @@
       container.appendChild(this.tablePanel);
       this.tableFocus = null; // {r, c}
     }
-    // スタンプピッカー: カテゴリ（現場／記号／一般／絵文字）ごとに選べるグリッド
-    buildStampPicker(container) {
+    // スタンプピッカー: カテゴリ（現場／記号／一般／絵文字）ごとに選べるグリッド。
+    // ツールパネルの中に置き、常時表示しない（スペース節約）
+    buildStampPicker(panel) {
       const wrap = document.createElement('div');
       wrap.className = 'stamp-picker';
       wrap.style.margin = '4px 0 8px';
+      const head = document.createElement('div'); head.className = 'tool-group'; head.textContent = 'スタンプを選ぶ（選ぶとスタンプツールになります）';
+      wrap.appendChild(head);
       const cats = document.createElement('div'); cats.className = 'row';
       const grid = document.createElement('div');
       grid.style.display = 'flex'; grid.style.flexWrap = 'wrap'; grid.style.gap = '4px'; grid.style.marginTop = '4px';
       const pick = (value) => {
         this.style.stamp = value;
-        this.tool = 'stamp';
-        container.querySelectorAll('.toolbtn').forEach((x) => x.classList.toggle('on', x.dataset.tool === 'stamp'));
         grid.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x.dataset.stampValue === value));
+        this.setTool('stamp');
+        this.toggleToolPanel(false);
       };
       const render = (catId) => {
         grid.innerHTML = '';
@@ -280,7 +323,7 @@
         cats.appendChild(b);
       });
       wrap.appendChild(cats); wrap.appendChild(grid);
-      container.appendChild(wrap);
+      panel.appendChild(wrap);
       if (catList.length) render(catList[0].id);
     }
     // 選択中の表オブジェクトをパネルで編集する（セル入力・行列追加削除・列幅・見出し行・テンプレ・CSV）
@@ -401,6 +444,14 @@
     hit(p) {
       for (let i = this.objects.length - 1; i >= 0; i--) {
         const o = this.objects[i];
+        if (['line', 'arrow', 'leader', 'range', 'dimension'].includes(o.type)) {
+          // 線系は中心からの距離ではなく、線分からの距離で当てる（長い線の端でも選べる）
+          const dx = o.x2 - o.x, dy = o.y2 - o.y;
+          const L2 = dx * dx + dy * dy;
+          const t = L2 ? Math.max(0, Math.min(1, ((p.x - o.x) * dx + (p.y - o.y) * dy) / L2)) : 0;
+          if (Math.hypot(p.x - (o.x + dx * t), p.y - (o.y + dy * t)) <= 14) return o;
+          continue;
+        }
         const cx = this.isBox(o) ? o.x + (o.w || 0) / 2 : (o.x + o.x2) / 2;
         const cy = this.isBox(o) ? o.y + (o.h || 0) / 2 : (o.y + o.y2) / 2;
         const rad = this.isBox(o) ? Math.max(o.w || 0, o.h || 0) / 2 + 8 : 44;
@@ -452,10 +503,16 @@
         const p = this.pos(ev);
         if (this.tool === 'select') {
           if (this.onResizeHandle(p)) { drag = { resize: true, o: this.selected }; return; }
+          // 直線（選択中）の端点をつかんだら、その端点だけを動かす
+          if (this.selected && this.selected.type === 'line') {
+            const o = this.selected;
+            if (Math.hypot(p.x - o.x, p.y - o.y) <= 14) { drag = { endpoint: 1, o }; return; }
+            if (Math.hypot(p.x - o.x2, p.y - o.y2) <= 14) { drag = { endpoint: 2, o }; return; }
+          }
           const col = this.tableColBorder(p);
           if (col >= 0) { drag = { col: true, o: this.selected, index: col, lastX: p.x }; return; }
           const o = this.hit(p); this.selected = o;
-          if (o) { drag = { o, dx: p.x - o.x, dy: p.y - o.y, dx2: p.x - o.x2, dy2: p.y - o.y2 }; this.syncStyleFrom(o); }
+          if (o) { drag = { o, dx: p.x - o.x, dy: p.y - o.y, dx2: p.x - o.x2, dy2: p.y - o.y2 }; this.syncStyleFrom(o); this.toggleStylePanel(true); }
           this.draw(); this.refreshTablePanel(); return;
         }
         if (this.tool === 'connect') {
@@ -499,6 +556,11 @@
       });
       this.canvas.addEventListener('pointermove', (ev) => {
         const p = this.pos(ev);
+        if (drag && drag.endpoint) {
+          if (drag.endpoint === 1) { drag.o.x = p.x; drag.o.y = p.y; }
+          else { drag.o.x2 = p.x; drag.o.y2 = p.y; }
+          this.draw(); return;
+        }
         if (drag && drag.resize) {
           const o = drag.o;
           o.w = Math.max(20, p.x - o.x); o.h = Math.max(16, p.y - o.y);
@@ -562,6 +624,10 @@
         if (this.isBox(o)) { // 右下リサイズハンドル
           c.setLineDash([]); c.fillStyle = '#1a73e8';
           c.fillRect(o.x + o.w - 6, o.y + o.h - 6, 12, 12);
+        }
+        if (o.type === 'line') { // 直線の端点ハンドル（ドラッグで端点だけ動く）
+          c.setLineDash([]); c.fillStyle = '#ffffff'; c.strokeStyle = '#1a73e8'; c.lineWidth = 2;
+          for (const [hx, hy] of [[o.x, o.y], [o.x2, o.y2]]) { c.fillRect(hx - 6, hy - 6, 12, 12); c.strokeRect(hx - 6, hy - 6, 12, 12); }
         }
         c.restore();
       }
@@ -629,7 +695,7 @@
           c.fillStyle = '#fff'; c.font = 'bold 16px sans-serif'; c.textAlign = 'center'; c.fillText(String(o.number || 1), o.x, o.y + 5); c.textAlign = 'left';
           break;
         }
-        case 'arrow': this.lineWithEnds(c, o); break;
+        case 'arrow': case 'line': this.lineWithEnds(c, o); break;
         case 'leader': {
           this.lineWithEnds(c, o);
           this.drawText(c, o.text, Math.max(o.x, o.x2) + 8, Math.min(o.y, o.y2), 18, o.textColor || '#111');
