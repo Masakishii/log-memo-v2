@@ -55,9 +55,105 @@
     const esc = (v) => { const s = String(v ?? ''); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
     return '﻿' + cells.map((r) => r.map(esc).join(',')).join('\r\n') + '\r\n';
   }
-  const STAMPS = ['OK', 'NG', '⚠', '🚧', '🔴', '✅', '❌', '🦺'];
-  const HATCHES = [['diag-up', '斜線/'], ['diag-down', '斜線\\'], ['cross', 'クロス'], ['horizontal', '横線'], ['dots', 'ドット']];
-  const ARROWS = [['none', 'なし'], ['arrow', '矢印'], ['thin', '細矢印'], ['bold', '太矢印'], ['dot', '丸点'], ['slash', '斜線']];
+  // パーツカタログ（public/parts.js）。読み込めない場合は最小限の予備で動かす
+  const PARTS = window.MEMO_PARTS || {
+    LINE_STYLES: [{ id: 'solid', name: '実線', dash: [] }, { id: 'dashed', name: '点線', dash: [10, 7] }],
+    ARROW_STYLES: [['none', 'なし'], ['arrow', '矢印'], ['thin', '細矢印'], ['bold', '太矢印'], ['dot', '丸点'], ['slash', '斜線']].map(([id, name]) => ({ id, name })),
+    HATCH_PATTERNS: [['diag-up', '斜線/'], ['diag-down', '斜線\\'], ['cross', 'クロス'], ['horizontal', '横線'], ['dots', 'ドット']].map(([id, name]) => ({ id, name })),
+    STAMPS: [], STAMP_CATS: [], EMOJIS: [],
+  };
+  const LINE_DASH = {};
+  for (const s of PARTS.LINE_STYLES) LINE_DASH[s.id] = s.dash || [];
+  const HATCHES = PARTS.HATCH_PATTERNS.map((p) => [p.id, p.name]);
+  const ARROWS = PARTS.ARROW_STYLES.map((p) => [p.id, p.name]);
+  const STAMP_BY_ID = {};
+  for (const s of PARTS.STAMPS) STAMP_BY_ID[s.id] = s;
+  // スタンプのベクター図形（48x48座標系）を中心 (cx, cy)、一辺 box で描く
+  function drawStampShapes(c, def, cx, cy, box, color) {
+    const k = box / 48;
+    c.save();
+    c.translate(cx - box / 2, cy - box / 2);
+    c.scale(k, k);
+    c.strokeStyle = color; c.fillStyle = color;
+    c.lineWidth = 2.4; // ローカル（48座標系）での太さ。実寸は box/48 倍される
+    c.lineJoin = 'round'; c.lineCap = 'round';
+    for (const sh of def.shapes) {
+      c.beginPath();
+      if (sh.t === 'l') { c.moveTo(sh.p[0], sh.p[1]); c.lineTo(sh.p[2], sh.p[3]); c.stroke(); }
+      else if (sh.t === 'pl') { sh.p.forEach(([px, py], i) => (i ? c.lineTo(px, py) : c.moveTo(px, py))); c.stroke(); }
+      else if (sh.t === 'pg') { sh.p.forEach(([px, py], i) => (i ? c.lineTo(px, py) : c.moveTo(px, py))); c.closePath(); if (sh.f) c.fill(); else c.stroke(); }
+      else if (sh.t === 'c') { c.arc(sh.p[0], sh.p[1], sh.p[2], 0, Math.PI * 2); if (sh.f) c.fill(); else c.stroke(); }
+      else if (sh.t === 'r') { c.rect(sh.p[0], sh.p[1], sh.p[2], sh.p[3]); if (sh.f) c.fill(); else c.stroke(); }
+      else if (sh.t === 't') {
+        c.font = `bold ${sh.size}px sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle';
+        c.fillText(sh.s, sh.x, sh.y); c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+      }
+    }
+    c.restore();
+  }
+  // ハッチ模様（矩形内側のみ。枠線は呼び出し側で描く）
+  function drawHatchPattern(c, o, x, y, w, h) {
+    c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip();
+    c.strokeStyle = o.color; c.fillStyle = o.color; c.lineWidth = 2; c.setLineDash([]);
+    const line = (x1, y1, x2, y2) => { c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke(); };
+    const diagUp = (step, dash, pair) => {
+      c.save(); if (dash) c.setLineDash(dash);
+      for (let t = -h; t < w; t += step) {
+        line(x + t, y + h, x + t + h, y);
+        if (pair) line(x + t + 4, y + h, x + t + 4 + h, y);
+      }
+      c.restore();
+    };
+    const diagDown = (step) => { for (let t = 0; t < w + h; t += step) line(x + t, y, x + t - h, y + h); };
+    const hLines = (step) => { for (let t = 0; t <= h; t += step) line(x, y + t, x + w, y + t); };
+    const vLines = (step) => { for (let t = 0; t <= w; t += step) line(x + t, y, x + t, y + h); };
+    const dots = (step, r) => {
+      for (let yy = y + step / 2; yy < y + h; yy += step) for (let xx = x + step / 2; xx < x + w; xx += step) {
+        c.beginPath(); c.arc(xx, yy, r, 0, Math.PI * 2); c.fill();
+      }
+    };
+    switch (o.pattern) {
+      case 'diag-down': diagDown(14); break;
+      case 'cross': diagUp(14); diagDown(14); break;
+      case 'grid': hLines(16); vLines(16); break;
+      case 'horizontal': hLines(14); break;
+      case 'vertical': vLines(14); break;
+      case 'dots': dots(14, 2.5); break;
+      case 'dots-large': dots(20, 4.5); break;
+      case 'dots-dense': dots(9, 1.8); break;
+      case 'wave':
+        for (let yy = y + 8; yy < y + h; yy += 14) {
+          c.beginPath(); c.moveTo(x - 4, yy);
+          for (let px = x - 4; px < x + w; px += 16) {
+            c.quadraticCurveTo(px + 4, yy - 6, px + 8, yy);
+            c.quadraticCurveTo(px + 12, yy + 6, px + 16, yy);
+          }
+          c.stroke();
+        }
+        break;
+      case 'brick': {
+        const bh = 12, bw = 26;
+        for (let row = 0, yy = y; yy < y + h; yy += bh, row++) {
+          line(x, yy, x + w, yy);
+          for (let xx = x + (row % 2 ? bw / 2 : 0); xx < x + w; xx += bw) line(xx, yy, xx, Math.min(yy + bh, y + h));
+        }
+        break;
+      }
+      case 'mesh': hLines(9); vLines(9); break;
+      case 'diag-dash': diagUp(16, [7, 5]); break;
+      case 'diag-double': diagUp(18, null, true); break;
+      case 'zigzag':
+        for (let yy = y + 7; yy < y + h; yy += 14) {
+          c.beginPath(); c.moveTo(x, yy);
+          let up = true;
+          for (let px = x; px < x + w; px += 8) { c.lineTo(px + 8, up ? yy - 5 : yy + 5); up = !up; }
+          c.stroke();
+        }
+        break;
+      default: diagUp(14);
+    }
+    c.restore();
+  }
   let seq = 0;
   const nid = () => 'o' + (++seq) + Date.now().toString(36);
 
@@ -70,7 +166,7 @@
       this.tool = 'select';
       this.selected = null;
       this.pendingNode = null;
-      this.style = { color: '#e60012', width: 'thin', lineStyle: 'solid', startStyle: 'none', endStyle: 'arrow', pattern: 'diag-up', stamp: 'OK', fill: 'transparent', textColor: '#111111' };
+      this.style = { color: '#e60012', width: 'thin', lineStyle: 'solid', startStyle: 'none', endStyle: 'arrow', pattern: 'diag-up', stamp: 'ok', fill: 'transparent', textColor: '#111111' };
       this.buildDom(container);
       this.bind();
       this.draw();
@@ -89,11 +185,10 @@
       styleRow.innerHTML = `
         <label>色 <input type="color" class="st-color" value="#e60012"></label>
         <label>太さ <select class="st-width"><option value="thin">細</option><option value="medium">中</option></select></label>
-        <label>線種 <select class="st-line"><option value="solid">実線</option><option value="dashed">点線</option></select></label>
+        <label>線種 <select class="st-line">${PARTS.LINE_STYLES.map((s) => `<option value="${s.id}">${s.name}</option>`).join('')}</select></label>
         <label>始点 <select class="st-start">${ARROWS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
         <label>終点 <select class="st-end">${ARROWS.map(([v, l]) => `<option value="${v}"${v === 'arrow' ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>ハッチ <select class="st-pattern">${HATCHES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
-        <label>スタンプ <select class="st-stamp">${STAMPS.map((s) => `<option>${s}</option>`).join('')}</select></label>
         <label>塗り <select class="st-fillmode"><option value="transparent">透明（塗りなし）</option><option value="color">色で塗る</option></select> <input type="color" class="st-fill" value="#fff2b2"></label>
         <label>文字色 <input type="color" class="st-textcolor" value="#111111"></label>
         <label>文字 <input type="text" class="st-text" placeholder="テキスト/ラベル" style="width:160px"></label>
@@ -101,7 +196,7 @@
         <button type="button" class="toolbtn st-del">選択を削除</button>`;
       container.appendChild(styleRow);
       this.el = {};
-      for (const k of ['color', 'width', 'line', 'start', 'end', 'pattern', 'stamp', 'text', 'tpl', 'fillmode', 'fill', 'textcolor']) {
+      for (const k of ['color', 'width', 'line', 'start', 'end', 'pattern', 'text', 'tpl', 'fillmode', 'fill', 'textcolor']) {
         this.el[k] = styleRow.querySelector('.st-' + k);
       }
       const onFill = () => {
@@ -124,7 +219,7 @@
       this.el.start.onchange = () => { this.style.startStyle = this.el.start.value; this.applyStyle(); };
       this.el.end.onchange = () => { this.style.endStyle = this.el.end.value; this.applyStyle(); };
       this.el.pattern.onchange = () => { this.style.pattern = this.el.pattern.value; this.applyStyle(); };
-      this.el.stamp.onchange = () => { this.style.stamp = this.el.stamp.value; };
+      this.buildStampPicker(container);
       styleRow.querySelector('.st-del').onclick = () => {
         if (this.selected) { this.objects = this.objects.filter((o) => o.id !== this.selected.id); this.selected = null; this.draw(); this.refreshTablePanel(); }
       };
@@ -138,6 +233,55 @@
       this.tablePanel.style.display = 'none';
       container.appendChild(this.tablePanel);
       this.tableFocus = null; // {r, c}
+    }
+    // スタンプピッカー: カテゴリ（現場／記号／一般／絵文字）ごとに選べるグリッド
+    buildStampPicker(container) {
+      const wrap = document.createElement('div');
+      wrap.className = 'stamp-picker';
+      wrap.style.margin = '4px 0 8px';
+      const cats = document.createElement('div'); cats.className = 'row';
+      const grid = document.createElement('div');
+      grid.style.display = 'flex'; grid.style.flexWrap = 'wrap'; grid.style.gap = '4px'; grid.style.marginTop = '4px';
+      const pick = (value) => {
+        this.style.stamp = value;
+        this.tool = 'stamp';
+        container.querySelectorAll('.toolbtn').forEach((x) => x.classList.toggle('on', x.dataset.tool === 'stamp'));
+        grid.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x.dataset.stampValue === value));
+      };
+      const render = (catId) => {
+        grid.innerHTML = '';
+        if (catId === 'emoji') {
+          for (const e of PARTS.EMOJIS) {
+            const b = document.createElement('button'); b.type = 'button'; b.className = 'toolbtn';
+            b.textContent = e; b.style.fontSize = '20px'; b.dataset.stampValue = e;
+            b.onclick = () => pick(e);
+            grid.appendChild(b);
+          }
+          return;
+        }
+        for (const def of PARTS.STAMPS.filter((s) => s.cat === catId)) {
+          const b = document.createElement('button'); b.type = 'button'; b.className = 'toolbtn';
+          b.dataset.stampValue = def.id; b.title = def.name;
+          b.style.display = 'flex'; b.style.flexDirection = 'column'; b.style.alignItems = 'center';
+          const cv = document.createElement('canvas'); cv.width = 40; cv.height = 40;
+          drawStampShapes(cv.getContext('2d'), def, 20, 20, 36, '#333333');
+          const lb = document.createElement('span'); lb.textContent = def.name; lb.style.fontSize = '9px';
+          b.appendChild(cv); b.appendChild(lb);
+          if (def.id === this.style.stamp) b.classList.add('on');
+          b.onclick = () => pick(def.id);
+          grid.appendChild(b);
+        }
+      };
+      const catList = [...PARTS.STAMP_CATS, { id: 'emoji', name: '絵文字' }];
+      catList.forEach((cat, i) => {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'toolbtn' + (i === 0 ? ' on' : '');
+        b.textContent = `スタンプ・${cat.name}`;
+        b.onclick = () => { cats.querySelectorAll('.toolbtn').forEach((x) => x.classList.toggle('on', x === b)); render(cat.id); };
+        cats.appendChild(b);
+      });
+      wrap.appendChild(cats); wrap.appendChild(grid);
+      container.appendChild(wrap);
+      if (catList.length) render(catList[0].id);
     }
     // 選択中の表オブジェクトをパネルで編集する（セル入力・行列追加削除・列幅・見出し行・テンプレ・CSV）
     refreshTablePanel() {
@@ -275,6 +419,7 @@
       if (o.startStyle) this.el.start.value = o.startStyle;
       if (o.endStyle) this.el.end.value = o.endStyle;
       if (o.pattern) this.el.pattern.value = o.pattern;
+      if (o.stamp) this.style.stamp = o.stamp;
       if (o.fill === 'transparent' || o.fill) {
         this.style.fill = o.fill;
         this.el.fillmode.value = o.fill === 'transparent' ? 'transparent' : 'color';
@@ -424,19 +569,40 @@
     strokeSetup(c, o) {
       c.strokeStyle = o.color; c.fillStyle = o.color;
       c.lineWidth = o.width === 'medium' ? 5 : 2.5;
-      c.setLineDash(o.lineStyle === 'dashed' ? [10, 7] : []);
+      c.setLineDash(LINE_DASH[o.lineStyle] || []);
+      // 点線系は丸キャップで点らしく描く
+      c.lineCap = (o.lineStyle === 'dotted' || o.lineStyle === 'dot-fine') ? 'round' : 'butt';
     }
+    // 端点マーク: (x, y) を先端として ang 方向を向く形で描く（ローカル座標: 進行方向が +x、先端が原点）
     endMark(c, x, y, ang, style, o) {
       if (!style || style === 'none') return;
       c.save(); this.strokeSetup(c, o);
-      if (style === 'dot') { c.beginPath(); c.arc(x, y, 6, 0, Math.PI * 2); c.fill(); }
-      else if (style === 'slash') { c.beginPath(); c.moveTo(x - 8 * Math.cos(ang + 0.6), y - 8 * Math.sin(ang + 0.6)); c.lineTo(x + 8 * Math.cos(ang + 0.6), y + 8 * Math.sin(ang + 0.6)); c.stroke(); }
-      else {
-        const len = style === 'bold' ? 22 : 15; const wid = style === 'bold' ? 0.55 : 0.42;
-        c.beginPath(); c.moveTo(x, y);
-        c.lineTo(x - len * Math.cos(ang - wid), y - len * Math.sin(ang - wid));
-        c.lineTo(x - len * Math.cos(ang + wid), y - len * Math.sin(ang + wid));
-        c.closePath(); if (style === 'bold') c.fill(); else c.stroke();
+      c.translate(x, y); c.rotate(ang);
+      const tri = (len, half, fill, white) => {
+        c.beginPath(); c.moveTo(0, 0); c.lineTo(-len, -half); c.lineTo(-len, half); c.closePath();
+        if (white) { c.save(); c.fillStyle = '#ffffff'; c.fill(); c.restore(); c.stroke(); }
+        else if (fill) c.fill(); else c.stroke();
+      };
+      const dia = (fill) => {
+        c.beginPath(); c.moveTo(2, 0); c.lineTo(-7, -6); c.lineTo(-16, 0); c.lineTo(-7, 6); c.closePath();
+        if (fill) c.fill(); else { c.save(); c.fillStyle = '#ffffff'; c.fill(); c.restore(); c.stroke(); }
+      };
+      switch (style) {
+        case 'dot': c.beginPath(); c.arc(0, 0, 5.5, 0, Math.PI * 2); c.fill(); break;
+        case 'circle-open': c.beginPath(); c.arc(-3, 0, 6, 0, Math.PI * 2); c.save(); c.fillStyle = '#ffffff'; c.fill(); c.restore(); c.stroke(); break;
+        case 'slash': c.beginPath(); c.moveTo(3, -9); c.lineTo(-3, 9); c.stroke(); break;
+        case 'bar': c.beginPath(); c.moveTo(0, -9); c.lineTo(0, 9); c.stroke(); break;
+        case 'cross':
+          c.beginPath(); c.moveTo(-6, -6); c.lineTo(6, 6); c.moveTo(-6, 6); c.lineTo(6, -6); c.stroke(); break;
+        case 'square': c.fillRect(-11, -5.5, 11, 11); break;
+        case 'square-open': c.save(); c.fillStyle = '#ffffff'; c.fillRect(-11, -5.5, 11, 11); c.restore(); c.strokeRect(-11, -5.5, 11, 11); break;
+        case 'thin': c.save(); c.lineWidth = 1.8; c.beginPath(); c.moveTo(-15, -5); c.lineTo(0, 0); c.lineTo(-15, 5); c.stroke(); c.restore(); break;
+        case 'bold': tri(23, 10, true); break;
+        case 'arrow-open': tri(17, 7, false, true); break;
+        case 'reverse': c.beginPath(); c.moveTo(-17, 0); c.lineTo(0, -7); c.lineTo(0, 7); c.closePath(); c.fill(); break;
+        case 'double': tri(13, 5.5, true); c.save(); c.translate(-12, 0); tri(13, 5.5, true); c.restore(); break;
+        case 'diamond': dia(true); break;
+        default: tri(17, 7, true); // 'arrow'
       }
       c.restore();
     }
@@ -516,19 +682,25 @@
         }
         case 'hatch': {
           const x = Math.min(o.x, o.x2), y = Math.min(o.y, o.y2), w = Math.abs(o.x2 - o.x), h = Math.abs(o.y2 - o.y);
-          c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip();
-          c.strokeStyle = o.color; c.lineWidth = 2; c.setLineDash([]);
-          const step = 14;
-          if (o.pattern === 'diag-up' || o.pattern === 'cross') { for (let t = -h; t < w; t += step) { c.beginPath(); c.moveTo(x + t, y + h); c.lineTo(x + t + h, y); c.stroke(); } }
-          if (o.pattern === 'diag-down' || o.pattern === 'cross') { for (let t = 0; t < w + h; t += step) { c.beginPath(); c.moveTo(x + t, y); c.lineTo(x + t - h, y + h); c.stroke(); } }
-          if (o.pattern === 'horizontal') { for (let t = 0; t < h; t += step) { c.beginPath(); c.moveTo(x, y + t); c.lineTo(x + w, y + t); c.stroke(); } }
-          if (o.pattern === 'dots') { c.fillStyle = o.color; for (let yy = y + 6; yy < y + h; yy += step) for (let xx = x + 6; xx < x + w; xx += step) { c.beginPath(); c.arc(xx, yy, 2.5, 0, Math.PI * 2); c.fill(); } }
-          c.restore();
+          drawHatchPattern(c, o, x, y, w, h);
           this.strokeSetup(c, o); c.strokeRect(x, y, w, h);
           break;
         }
         case 'text': c.font = `${o.size || 20}px sans-serif`; c.fillStyle = o.textColor || o.color; c.fillText(o.text || 'テキスト', o.x, o.y); break;
-        case 'stamp': c.font = `${o.size || 30}px sans-serif`; c.fillText(o.stamp || 'OK', o.x, o.y); break;
+        case 'stamp': {
+          const def = STAMP_BY_ID[o.stamp];
+          if (def) {
+            // ベクタースタンプ: (o.x, o.y) を中心に描く
+            drawStampShapes(c, def, o.x, o.y, (o.size || 30) * 1.6, o.color);
+          } else {
+            // 絵文字・旧形式（'OK' 等の文字列）はテキストで描く
+            c.font = `${o.size || 30}px sans-serif`; c.fillStyle = o.color;
+            c.textAlign = 'center'; c.textBaseline = 'middle';
+            c.fillText(o.stamp || 'OK', o.x, o.y);
+            c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+          }
+          break;
+        }
         case 'node': {
           this.strokeSetup(c, o);
           const nf = fillFor(o, '#ffffff');

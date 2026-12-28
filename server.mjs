@@ -21,7 +21,7 @@ for (const envPath of [path.join(here, '.env')]) {
   }
 }
 
-export const VERSION = 'log-memo-v2-shapes-20261228';
+export const VERSION = 'log-memo-v2-many-20261228';
 const SELF_REGISTER = process.env.SELF_REGISTER === '1'; // 自己登録は初期設定OFF。管理者が .env で 1 にした時だけ許可
 const PORT = Number(process.env.LOG_MEMO_V2_PORT || 3012);
 const HOST = process.env.LOG_MEMO_V2_HOST || '127.0.0.1';
@@ -423,7 +423,7 @@ const server = http.createServer(async (req, res) => {
       return res.end(fs.readFileSync(file));
     }
 
-    const staticRoute = url.pathname.match(/^\/(app\.js|editor\.js)$/);
+    const staticRoute = url.pathname.match(/^\/(app\.js|editor\.js|parts\.js)$/);
     if (req.method === 'GET' && staticRoute) {
       if (!(await getAuthUser(req))) return redirect(res, '/login');
       try {
