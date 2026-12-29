@@ -41,51 +41,108 @@
   // 吹き出しのレイアウト計算（lib/drawing.mjs の balloonLayout と同じ計算。
   // 文字幅は canvas の measureText で実測する）
   let balloonMeasureCtx = null;
-  function balloonLayout(text, size, maxTextWidth = 250) {
+  function balloonLayout(text, size, maxTextWidth = 250, fixedWidth = 0) {
     const s = Number.isFinite(Number(size)) && Number(size) > 0 ? Number(size) : 17;
     if (!balloonMeasureCtx) balloonMeasureCtx = document.createElement('canvas').getContext('2d');
     balloonMeasureCtx.font = `${s}px sans-serif`;
     const m = (t) => balloonMeasureCtx.measureText(t).width;
     const lineHeight = s * 1.3;
     const pad = 10;
+    // 箱幅の指定（自由リサイズ）がある場合はその幅で折り返す。高さは行数から自動
+    const fixed = Number(fixedWidth) >= 60 ? Math.floor(Number(fixedWidth)) : 0;
+    const effMax = fixed ? Math.max(10, fixed - pad * 2) : maxTextWidth;
     const src = String(text ?? '') || 'メモ';
     const lines = [];
     for (const para of src.split('\n')) {
       if (para === '') { lines.push(''); continue; }
       let cur = '';
       for (const ch of para) {
-        if (cur && m(cur + ch) > maxTextWidth) { lines.push(cur); cur = ch; }
+        if (cur && m(cur + ch) > effMax) { lines.push(cur); cur = ch; }
         else cur += ch;
       }
       lines.push(cur);
     }
     const textW = lines.reduce((mx, l) => Math.max(mx, m(l)), 0);
-    const w = Math.max(60, Math.ceil(textW) + pad * 2);
+    const w = fixed || Math.max(60, Math.ceil(textW) + pad * 2);
     const h = Math.ceil(lines.length * lineHeight + pad * 2);
     return { lines, w, h, lineHeight, pad };
   }
-  // 吹き出しのしっぽの付け根2点（lib/drawing.mjs の balloonTailBase と同じ計算）
+  // 吹き出しのしっぽの付け根2点（lib/drawing.mjs の balloonTailBase と同じ計算。
+  // 付け根幅は上限28px・辺の35%以下に抑え、箱が大きくても細めの三角にする）
   function balloonTailBase(box, tip) {
     const { x, y, w, h } = box;
-    const half = 9;
+    const halfH = Math.max(2, Math.min(14, w * 0.175));
+    const halfV = Math.max(2, Math.min(14, h * 0.175));
     const inside = tip.x > x && tip.x < x + w && tip.y > y && tip.y < y + h;
     if (inside) {
       const cx = x + w / 2;
-      return [{ x: cx - half, y: y + h }, { x: cx + half, y: y + h }];
+      return [{ x: cx - halfH, y: y + h }, { x: cx + halfH, y: y + h }];
     }
     const px = Math.min(Math.max(tip.x, x), x + w);
     const py = Math.min(Math.max(tip.y, y), y + h);
     if (px === x || px === x + w) {
-      const by = Math.min(Math.max(py, y + half), y + h - half);
-      return [{ x: px, y: by - half }, { x: px, y: by + half }];
+      const by = Math.min(Math.max(py, y + halfV), y + h - halfV);
+      return [{ x: px, y: by - halfV }, { x: px, y: by + halfV }];
     }
-    const bx = Math.min(Math.max(px, x + half), x + w - half);
-    return [{ x: bx - half, y: py }, { x: bx + half, y: py }];
+    const bx = Math.min(Math.max(px, x + halfH), x + w - halfH);
+    return [{ x: bx - halfH, y: py }, { x: bx + halfH, y: py }];
   }
-  // 吹き出しの箱（左端=o.x、下端=o.y。サイズはレイアウトから決まり上に伸びる）とレイアウト
+  // 吹き出しの箱（左端=o.x、下端=o.y。サイズはレイアウトから決まり上に伸びる）とレイアウト。
+  // o.w があれば箱幅はその値になり、文字はその幅で折り返される
   function balloonBox(o) {
-    const lay = balloonLayout(o.text || 'メモ', o.size || 17);
+    const lay = balloonLayout(o.text || 'メモ', o.size || 17, 250, o.w || 0);
     return { box: { x: o.x, y: o.y - lay.h, w: lay.w, h: lay.h }, lay };
+  }
+  // 回転角（度）を -180〜180 に正規化（lib/drawing.mjs の normalizeRot と同じ計算）
+  function normalizeRot(v) {
+    let r = ((Number(v) || 0) + 180) % 360;
+    if (r < 0) r += 360;
+    r -= 180;
+    if (r === -180) r = 180;
+    return r;
+  }
+  // オブジェクトの外接矩形（回転していない状態。lib/drawing.mjs の objBounds と同じ計算）
+  function objBounds(o) {
+    switch (o.type) {
+      case 'node': case 'rect': case 'ellipse': case 'table':
+        return { x: o.x, y: o.y, w: o.w || 0, h: o.h || 0 };
+      case 'balloon': {
+        const { box } = balloonBox(o);
+        return box;
+      }
+      case 'freehand': {
+        if (o.points && o.points.length) {
+          let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+          for (const p of o.points) {
+            x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y);
+            x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y);
+          }
+          return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+        }
+        return { x: o.x, y: o.y, w: 0, h: 0 };
+      }
+      case 'pin': {
+        const r = (o.size || 30) / 2;
+        return { x: o.x - r, y: o.y - r, w: r * 2, h: r * 2 };
+      }
+      case 'stamp': {
+        const s = (o.size || 30) * 1.6;
+        return { x: o.x - s / 2, y: o.y - s / 2, w: s, h: s };
+      }
+      case 'text': {
+        const s = o.size || 20;
+        return { x: o.x, y: o.y - s, w: Math.max(10, (o.text || '').length * s * 0.6), h: s * 1.3 };
+      }
+      default: {
+        const x = Math.min(o.x, o.x2), y = Math.min(o.y, o.y2);
+        return { x, y, w: Math.abs(o.x2 - o.x), h: Math.abs(o.y2 - o.y) };
+      }
+    }
+  }
+  // オブジェクトの回転中心（外接矩形の中心。lib/drawing.mjs の objCenter と同じ計算）
+  function objCenter(o) {
+    const b = objBounds(o);
+    return { x: b.x + b.w / 2, y: b.y + b.h / 2 };
   }
   // しっぽの先端: (x2, y2)。アンカーとほぼ同点（クリックだけで作った場合）は箱の下に短いしっぽ
   function balloonTip(o) {
@@ -339,6 +396,10 @@
         <label>文字色 <input type="color" class="st-textcolor" value="#111111"></label>
         <label>文字 <input type="text" class="st-text" placeholder="テキスト/ラベル" style="width:160px"></label>
         <label>表テンプレ <select class="st-tpl"><option value="">なし（3×2）</option><option value="inspection">点検チェック</option><option value="quantity">数量表</option><option value="ky">KY記録</option></select></label>
+        <button type="button" class="toolbtn st-rot-l">⟲ 回転 -15°</button>
+        <button type="button" class="toolbtn st-rot-r">⟳ 回転 +15°</button>
+        <button type="button" class="toolbtn st-rot-0">回転 0°に戻す</button>
+        <button type="button" class="toolbtn st-dup">選択を複写</button>
         <button type="button" class="toolbtn st-del">選択を削除</button>`;
       container.appendChild(styleRow);
       this.el = {};
@@ -367,6 +428,10 @@
       this.el.pattern.onchange = () => { this.style.pattern = this.el.pattern.value; this.applyStyle(); };
       this.el.bshape.onchange = () => { this.style.balloonShape = this.el.bshape.value; this.applyStyle(); };
       this.buildStampPicker(toolPanel);
+      styleRow.querySelector('.st-rot-l').onclick = () => this.rotateSelected(-15);
+      styleRow.querySelector('.st-rot-r').onclick = () => this.rotateSelected(15);
+      styleRow.querySelector('.st-rot-0').onclick = () => this.rotateSelected(0);
+      styleRow.querySelector('.st-dup').onclick = () => this.duplicateSelected();
       styleRow.querySelector('.st-del').onclick = () => {
         if (this.selected) { this.objects = this.objects.filter((o) => o.id !== this.selected.id); this.selected = null; this.draw(); this.refreshTablePanel(); }
       };
@@ -545,35 +610,49 @@
     baseObj(type, p) {
       return { id: nid(), type, x: p.x, y: p.y, x2: p.x, y2: p.y, color: this.style.color, width: this.style.width,
         lineStyle: this.style.lineStyle, startStyle: this.style.startStyle, endStyle: this.style.endStyle,
-        pattern: this.style.pattern, shape: this.style.balloonShape, text: this.el.text.value || '', rotation: 0,
+        pattern: this.style.pattern, shape: this.style.balloonShape, text: this.el.text.value || '', rotation: 0, rot: 0,
         fill: this.style.fill, textColor: this.style.textColor };
     }
     isBox(o) { return o.type === 'node' || o.type === 'table' || o.type === 'rect' || o.type === 'ellipse'; }
+    // ポインタ座標を、オブジェクトの回転を打ち消したローカル座標に変換する。
+    // center を渡すとその中心で変換する（リサイズ中は中心が動くため開始時の中心で固定する）
+    toLocal(o, p, center) {
+      const rot = o.rot || 0;
+      if (!rot) return { x: p.x, y: p.y };
+      const ctr = center || objCenter(o);
+      const a = -rot * Math.PI / 180;
+      const dx = p.x - ctr.x, dy = p.y - ctr.y;
+      return { x: ctr.x + dx * Math.cos(a) - dy * Math.sin(a), y: ctr.y + dx * Math.sin(a) + dy * Math.cos(a) };
+    }
     hit(p) {
       for (let i = this.objects.length - 1; i >= 0; i--) {
         const o = this.objects[i];
-        if (o.type === 'balloon') {
-          // 吹き出し: 箱の矩形内、またはしっぽの先端付近で当てる
-          const { box } = balloonBox(o);
-          if (p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h) return o;
-          const tip = balloonTip(o);
-          if (Math.hypot(p.x - tip.x, p.y - tip.y) <= 16) return o;
-          continue;
-        }
-        if (['line', 'arrow', 'leader', 'range', 'dimension'].includes(o.type)) {
-          // 線系は中心からの距離ではなく、線分からの距離で当てる（長い線の端でも選べる）
-          const dx = o.x2 - o.x, dy = o.y2 - o.y;
-          const L2 = dx * dx + dy * dy;
-          const t = L2 ? Math.max(0, Math.min(1, ((p.x - o.x) * dx + (p.y - o.y) * dy) / L2)) : 0;
-          if (Math.hypot(p.x - (o.x + dx * t), p.y - (o.y + dy * t)) <= 14) return o;
-          continue;
-        }
-        const cx = this.isBox(o) ? o.x + (o.w || 0) / 2 : (o.x + o.x2) / 2;
-        const cy = this.isBox(o) ? o.y + (o.h || 0) / 2 : (o.y + o.y2) / 2;
-        const rad = this.isBox(o) ? Math.max(o.w || 0, o.h || 0) / 2 + 8 : 44;
-        if (Math.hypot(p.x - cx, p.y - cy) <= rad) return o;
+        // 回転しているオブジェクトは、ポインタを逆回転させてから従来の判定にかける
+        if (this.hitObj(o, this.toLocal(o, p))) return o;
       }
       return null;
+    }
+    // ローカル座標（回転を打ち消した座標）での当たり判定
+    hitObj(o, p) {
+      if (o.type === 'balloon') {
+        // 吹き出し: 箱の矩形内、またはしっぽの先端付近で当てる
+        const { box } = balloonBox(o);
+        if (p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h) return true;
+        const tip = balloonTip(o);
+        if (Math.hypot(p.x - tip.x, p.y - tip.y) <= 16) return true;
+        return false;
+      }
+      if (['line', 'arrow', 'leader', 'range', 'dimension'].includes(o.type)) {
+        // 線系は中心からの距離ではなく、線分からの距離で当てる（長い線の端でも選べる）
+        const dx = o.x2 - o.x, dy = o.y2 - o.y;
+        const L2 = dx * dx + dy * dy;
+        const t = L2 ? Math.max(0, Math.min(1, ((p.x - o.x) * dx + (p.y - o.y) * dy) / L2)) : 0;
+        return Math.hypot(p.x - (o.x + dx * t), p.y - (o.y + dy * t)) <= 14;
+      }
+      const cx = this.isBox(o) ? o.x + (o.w || 0) / 2 : (o.x + o.x2) / 2;
+      const cy = this.isBox(o) ? o.y + (o.h || 0) / 2 : (o.y + o.y2) / 2;
+      const rad = this.isBox(o) ? Math.max(o.w || 0, o.h || 0) / 2 + 8 : 44;
+      return Math.hypot(p.x - cx, p.y - cy) <= rad;
     }
     syncStyleFrom(o) {
       if (!o) return;
@@ -596,11 +675,40 @@
       if (o.textColor) { this.style.textColor = o.textColor; this.el.textcolor.value = o.textColor; }
       this.el.text.value = o.type === 'edge' ? (o.label || '') : (o.text || '');
     }
-    // 選択中オブジェクト右下のリサイズハンドルに当たっているか
+    // リサイズハンドルの位置（外接矩形の右下。回転していない状態のローカル座標）
+    resizeHandlePos(o) {
+      const b = objBounds(o);
+      return { x: b.x + b.w, y: b.y + b.h };
+    }
+    // 選択中オブジェクトのリサイズハンドルに当たっているか（全型共通。回転時はローカル座標で判定）
     onResizeHandle(p) {
       const o = this.selected;
-      if (!o || !this.isBox(o)) return false;
-      return Math.abs(p.x - (o.x + o.w)) <= 12 && Math.abs(p.y - (o.y + o.h)) <= 12;
+      if (!o || o.type === 'edge') return false;
+      const lp = this.toLocal(o, p);
+      const hp = this.resizeHandlePos(o);
+      return Math.abs(lp.x - hp.x) <= 12 && Math.abs(lp.y - hp.y) <= 12;
+    }
+    // 選択中オブジェクトを回転させる（delta=0 で 0° に戻す）。rot は -180〜180 に正規化して保存
+    rotateSelected(delta) {
+      const o = this.selected;
+      if (!o) return;
+      o.rot = delta === 0 ? 0 : normalizeRot((o.rot || 0) + delta);
+      o.rotation = o.rot;
+      this.draw();
+    }
+    // 選択中オブジェクトを複写する（+16,+16 ずらして複製し、複製側を選択する）。
+    // edge 自体は複写しない。node を複写しても接続（edge）は連れて行かない
+    duplicateSelected() {
+      const o = this.selected;
+      if (!o || o.type === 'edge') return;
+      const copy = JSON.parse(JSON.stringify(o));
+      copy.id = nid();
+      copy.x += 16; copy.y += 16; copy.x2 += 16; copy.y2 += 16;
+      if (Array.isArray(copy.points)) copy.points = copy.points.map((pt) => ({ x: pt.x + 16, y: pt.y + 16 }));
+      this.objects.push(copy);
+      this.selected = copy;
+      this.syncStyleFrom(copy);
+      this.draw(); this.refreshTablePanel();
     }
     // 選択中の表の列の境目に当たっているか（当たれば列番号を返す）
     tableColBorder(p) {
@@ -619,12 +727,24 @@
       this.canvas.addEventListener('pointerdown', (ev) => {
         const p = this.pos(ev);
         if (this.tool === 'select') {
-          if (this.onResizeHandle(p)) { drag = { resize: true, o: this.selected }; return; }
-          // 直線（選択中）の端点をつかんだら、その端点だけを動かす
-          if (this.selected && this.selected.type === 'line') {
-            const o = this.selected;
-            if (Math.hypot(p.x - o.x, p.y - o.y) <= 14) { drag = { endpoint: 1, o }; return; }
-            if (Math.hypot(p.x - o.x2, p.y - o.y2) <= 14) { drag = { endpoint: 2, o }; return; }
+          const sel = this.selected;
+          if (sel) {
+            const lp = this.toLocal(sel, p);
+            // 吹き出し（選択中）のしっぽ先端をつかんだら、先端だけを動かす
+            if (sel.type === 'balloon') {
+              const tip = balloonTip(sel);
+              if (Math.hypot(lp.x - tip.x, lp.y - tip.y) <= 14) { drag = { tip: true, o: sel }; return; }
+            }
+            // 直線（選択中）の端点をつかんだら、その端点だけを動かす
+            if (sel.type === 'line') {
+              if (Math.hypot(lp.x - sel.x, lp.y - sel.y) <= 14) { drag = { endpoint: 1, o: sel }; return; }
+              if (Math.hypot(lp.x - sel.x2, lp.y - sel.y2) <= 14) { drag = { endpoint: 2, o: sel }; return; }
+            }
+            // リサイズハンドル（全型共通。直線は端点ドラッグが拡縮を兼ねるので除く）
+            if (sel.type !== 'line' && this.onResizeHandle(p)) {
+              drag = { resize: true, o: sel, center: objCenter(sel), startLocal: lp, orig: JSON.parse(JSON.stringify(sel)) };
+              return;
+            }
           }
           const col = this.tableColBorder(p);
           if (col >= 0) { drag = { col: true, o: this.selected, index: col, lastX: p.x }; return; }
@@ -673,18 +793,50 @@
       });
       this.canvas.addEventListener('pointermove', (ev) => {
         const p = this.pos(ev);
+        if (drag && drag.tip) {
+          // 吹き出しのしっぽ先端だけを動かす（座標は回転を打ち消したローカル座標で保存）
+          const lp = this.toLocal(drag.o, p);
+          drag.o.x2 = lp.x; drag.o.y2 = lp.y;
+          this.draw(); return;
+        }
         if (drag && drag.endpoint) {
-          if (drag.endpoint === 1) { drag.o.x = p.x; drag.o.y = p.y; }
-          else { drag.o.x2 = p.x; drag.o.y2 = p.y; }
+          const lp = this.toLocal(drag.o, p);
+          if (drag.endpoint === 1) { drag.o.x = lp.x; drag.o.y = lp.y; }
+          else { drag.o.x2 = lp.x; drag.o.y2 = lp.y; }
           this.draw(); return;
         }
         if (drag && drag.resize) {
-          const o = drag.o;
-          o.w = Math.max(20, p.x - o.x); o.h = Math.max(16, p.y - o.y);
-          o.x2 = o.x + o.w; o.y2 = o.y + o.h;
-          if (o.type === 'table' && Array.isArray(o.colWidths)) {
-            const total = o.colWidths.reduce((a, b) => a + b, 0) || 1;
-            o.colWidths = o.colWidths.map((w) => (w / total) * o.w);
+          // リサイズ: 開始時の中心で逆回転したローカル座標の差分で、型ごとに拡縮する
+          const o = drag.o; const orig = drag.orig;
+          const lp = this.toLocal(o, p, drag.center);
+          const dx = lp.x - drag.startLocal.x, dy = lp.y - drag.startLocal.y;
+          const dist0 = Math.hypot(drag.startLocal.x - drag.center.x, drag.startLocal.y - drag.center.y);
+          const dist1 = Math.hypot(lp.x - drag.center.x, lp.y - drag.center.y);
+          const f = dist0 > 1 ? dist1 / dist0 : 1;
+          const t = o.type;
+          if (t === 'node' || t === 'rect' || t === 'ellipse' || t === 'table') {
+            o.w = Math.max(t === 'table' ? 60 : 20, orig.w + dx);
+            o.h = Math.max(t === 'table' ? 40 : 16, orig.h + dy);
+            o.x2 = o.x + o.w; o.y2 = o.y + o.h;
+            if (t === 'table' && Array.isArray(o.colWidths) && Array.isArray(orig.colWidths)) {
+              o.colWidths = orig.colWidths.map((w) => (w / (orig.w || 1)) * o.w);
+            }
+          } else if (t === 'balloon') {
+            // 吹き出しは箱幅だけを変える（文字はその幅で折り返し直され、高さは行数から自動）
+            const w0 = orig.w || balloonBox(orig).box.w;
+            o.w = Math.max(60, w0 + dx);
+          } else if (t === 'text') {
+            o.size = Math.min(200, Math.max(10, Math.round((orig.size || 20) * f)));
+          } else if (t === 'stamp') {
+            o.size = Math.min(300, Math.max(12, Math.round((orig.size || 30) * f)));
+          } else if (t === 'pin') {
+            o.size = Math.min(200, Math.max(12, Math.round((orig.size || 30) * f)));
+          } else if (t === 'freehand') {
+            // 自由線は原点（x, y）基準で点列ごと拡縮する
+            o.points = (orig.points || []).map((pt) => ({ x: orig.x + (pt.x - orig.x) * f, y: orig.y + (pt.y - orig.y) * f }));
+          } else {
+            // 線系（line/arrow/leader/range/dimension）・雲・ハッチは終点側を拡縮する
+            o.x2 = orig.x2 + dx; o.y2 = orig.y2 + dy;
           }
           this.draw(); return;
         }
@@ -698,9 +850,14 @@
           this.draw(); return;
         }
         if (drag) {
-          drag.o.x = p.x - drag.dx; drag.o.y = p.y - drag.dy;
+          const nx = p.x - drag.dx, ny = p.y - drag.dy;
+          if (drag.o.type === 'freehand' && Array.isArray(drag.o.points)) {
+            // 自由線は点列ごと一緒に動かす
+            const ddx = nx - drag.o.x, ddy = ny - drag.o.y;
+            for (const pt of drag.o.points) { pt.x += ddx; pt.y += ddy; }
+          }
+          drag.o.x = nx; drag.o.y = ny;
           drag.o.x2 = p.x - drag.dx2; drag.o.y2 = p.y - drag.dy2;
-          if (drag.o.points) { /* 自由線は移動対象外 */ }
           this.draw(); return;
         }
         if (drawing) {
@@ -724,6 +881,15 @@
       };
       this.canvas.addEventListener('pointerup', up);
       this.canvas.addEventListener('pointerleave', up);
+      // Ctrl+D / Cmd+D で選択中オブジェクトを複写する
+      document.addEventListener('keydown', (ev) => {
+        if (!(ev.ctrlKey || ev.metaKey) || (ev.key !== 'd' && ev.key !== 'D')) return;
+        if (!this.selected) return;
+        if (ev.target && ev.target.closest && ev.target.closest('input, textarea, select, [contenteditable]')) return;
+        if (!this.canvas.offsetParent) return; // 非表示側のエディタ（写真／豆図の切替先）は反応しない
+        ev.preventDefault();
+        this.duplicateSelected();
+      });
     }
     // ---- 描画 ----
     draw() {
@@ -734,17 +900,29 @@
       for (const o of this.objects) this.drawObj(c, o);
       if (this.selected) {
         const o = this.selected;
-        c.save(); c.strokeStyle = '#1a73e8'; c.setLineDash([6, 4]); c.lineWidth = 2;
-        const x = Math.min(o.x, o.x2) - 8, y = Math.min(o.y, o.y2) - 8;
-        const w = Math.max(Math.abs(o.x2 - o.x), o.w || 0) + 16, h = Math.max(Math.abs(o.y2 - o.y), o.h || 0) + 16;
-        c.strokeRect(x, y, w, h);
-        if (this.isBox(o)) { // 右下リサイズハンドル
+        c.save();
+        // 選択枠とハンドルは、オブジェクトの回転に合わせて中心まわりに回して描く
+        const rot = o.rot || 0;
+        if (rot) {
+          const ctr = objCenter(o);
+          c.translate(ctr.x, ctr.y); c.rotate(rot * Math.PI / 180); c.translate(-ctr.x, -ctr.y);
+        }
+        c.strokeStyle = '#1a73e8'; c.setLineDash([6, 4]); c.lineWidth = 2;
+        const b = objBounds(o);
+        c.strokeRect(b.x - 8, b.y - 8, b.w + 16, b.h + 16);
+        if (o.type !== 'edge' && o.type !== 'line') { // 右下リサイズハンドル（全型共通）
+          const hp = this.resizeHandlePos(o);
           c.setLineDash([]); c.fillStyle = '#1a73e8';
-          c.fillRect(o.x + o.w - 6, o.y + o.h - 6, 12, 12);
+          c.fillRect(hp.x - 6, hp.y - 6, 12, 12);
         }
         if (o.type === 'line') { // 直線の端点ハンドル（ドラッグで端点だけ動く）
           c.setLineDash([]); c.fillStyle = '#ffffff'; c.strokeStyle = '#1a73e8'; c.lineWidth = 2;
           for (const [hx, hy] of [[o.x, o.y], [o.x2, o.y2]]) { c.fillRect(hx - 6, hy - 6, 12, 12); c.strokeRect(hx - 6, hy - 6, 12, 12); }
+        }
+        if (o.type === 'balloon') { // 吹き出しのしっぽ先端ハンドル（ドラッグで先端だけ動く）
+          const tip = balloonTip(o);
+          c.setLineDash([]); c.fillStyle = '#ffffff'; c.strokeStyle = '#e60012'; c.lineWidth = 2;
+          c.beginPath(); c.arc(tip.x, tip.y, 7, 0, Math.PI * 2); c.fill(); c.stroke();
         }
         c.restore();
       }
@@ -813,10 +991,17 @@
     }
     drawObj(c, o) {
       c.save();
+      // 回転: 外接矩形の中心を軸に回してから描く（edge は接続先ノードから導出されるため対象外）
+      const rot = o.rot || 0;
+      if (rot && o.type !== 'edge') {
+        const ctr = objCenter(o);
+        c.translate(ctr.x, ctr.y); c.rotate(rot * Math.PI / 180); c.translate(-ctr.x, -ctr.y);
+      }
       switch (o.type) {
         case 'pin': {
-          c.fillStyle = o.color; c.beginPath(); c.arc(o.x, o.y, 15, 0, Math.PI * 2); c.fill();
-          c.fillStyle = '#fff'; c.font = 'bold 16px sans-serif'; c.textAlign = 'center'; c.fillText(String(o.number || 1), o.x, o.y + 5); c.textAlign = 'left';
+          const r = (o.size || 30) / 2; // 大きさは size（直径）。未指定は従来どおり半径15
+          c.fillStyle = o.color; c.beginPath(); c.arc(o.x, o.y, r, 0, Math.PI * 2); c.fill();
+          c.fillStyle = '#fff'; c.font = `bold ${Math.max(10, Math.round(r * 1.07))}px sans-serif`; c.textAlign = 'center'; c.fillText(String(o.number || 1), o.x, o.y + r * 0.33); c.textAlign = 'left';
           break;
         }
         case 'arrow': case 'line': this.lineWithEnds(c, o); break;

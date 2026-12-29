@@ -117,9 +117,9 @@ before(async () => {
 });
 after(() => { if (proc) proc.kill('SIGTERM'); });
 
-test('HTTP: health版印が現行版（balloon）になっている', async () => {
+test('HTTP: health版印が現行版（transform）になっている', async () => {
   const h = await waitHealth();
-  assert.equal(h.version, 'log-memo-v2-mamezu-style-20261229');
+  assert.equal(h.version, 'log-memo-v2-transform-20261229');
   assert.equal(h.ok, true);
 });
 

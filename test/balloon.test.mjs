@@ -47,24 +47,26 @@ test('吹き出しレイアウト: 空文字は「メモ」、size未指定は17
 const BOX = { x: 100, y: 100, w: 120, h: 60 }; // x:100..220, y:100..160
 
 test('吹き出ししっぽ: 下の tip は下辺に付け根が来る', () => {
+  // 付け根幅は min(28, 箱幅120×0.35=42) = 28（半幅14）
   assert.deepEqual(balloonTailBase(BOX, { x: 160, y: 220 }),
-    [{ x: 151, y: 160 }, { x: 169, y: 160 }]);
+    [{ x: 146, y: 160 }, { x: 174, y: 160 }]);
 });
 
 test('吹き出ししっぽ: 上・左・右の tip はその辺に付け根が来る', () => {
   assert.deepEqual(balloonTailBase(BOX, { x: 160, y: 40 }),
-    [{ x: 151, y: 100 }, { x: 169, y: 100 }]);
+    [{ x: 146, y: 100 }, { x: 174, y: 100 }]);
+  // 左右辺の付け根幅は min(28, 箱高60×0.35=21) = 21（半幅10.5）
   assert.deepEqual(balloonTailBase(BOX, { x: 20, y: 130 }),
-    [{ x: 100, y: 121 }, { x: 100, y: 139 }]);
+    [{ x: 100, y: 119.5 }, { x: 100, y: 140.5 }]);
   assert.deepEqual(balloonTailBase(BOX, { x: 300, y: 130 }),
-    [{ x: 220, y: 121 }, { x: 220, y: 139 }]);
+    [{ x: 220, y: 119.5 }, { x: 220, y: 140.5 }]);
 });
 
 test('吹き出ししっぽ: 箱内の tip は下辺中央、端寄りの tip は付け根が箱内に収まる', () => {
   assert.deepEqual(balloonTailBase(BOX, { x: 160, y: 130 }),
-    [{ x: 151, y: 160 }, { x: 169, y: 160 }]);
+    [{ x: 146, y: 160 }, { x: 174, y: 160 }]);
   assert.deepEqual(balloonTailBase(BOX, { x: 105, y: 220 }),
-    [{ x: 100, y: 160 }, { x: 118, y: 160 }]);
+    [{ x: 100, y: 160 }, { x: 128, y: 160 }]);
 });
 
 test('吹き出し: JSON保存・復元で x2/y2（しっぽ先端）と size が保たれる', () => {
