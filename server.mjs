@@ -21,7 +21,7 @@ for (const envPath of [path.join(here, '.env')]) {
   }
 }
 
-export const VERSION = 'log-memo-v2-transform-20261229';
+export const VERSION = 'log-memo-v2-balloons-plus-20261229';
 const SELF_REGISTER = process.env.SELF_REGISTER !== '0'; // 自己登録は標準ON。管理者が止める場合は .env で SELF_REGISTER=0
 const PURGE_INTERVAL_MS = 24 * 60 * 60 * 1000; // 90日未使用アカウント削除の実行間隔（1日1回）
 const PORT = Number(process.env.LOG_MEMO_V2_PORT || 3012);

@@ -41,7 +41,7 @@
   // 吹き出しのレイアウト計算（lib/drawing.mjs の balloonLayout と同じ計算。
   // 文字幅は canvas の measureText で実測する）
   let balloonMeasureCtx = null;
-  function balloonLayout(text, size, maxTextWidth = 250, fixedWidth = 0) {
+  function balloonLayout(text, size, maxTextWidth = 250, fixedWidth = 0, textScale = 1) {
     const s = Number.isFinite(Number(size)) && Number(size) > 0 ? Number(size) : 17;
     if (!balloonMeasureCtx) balloonMeasureCtx = document.createElement('canvas').getContext('2d');
     balloonMeasureCtx.font = `${s}px sans-serif`;
@@ -50,7 +50,8 @@
     const pad = 10;
     // 箱幅の指定（自由リサイズ）がある場合はその幅で折り返す。高さは行数から自動
     const fixed = Number(fixedWidth) >= 60 ? Math.floor(Number(fixedWidth)) : 0;
-    const effMax = fixed ? Math.max(10, fixed - pad * 2) : maxTextWidth;
+    const scale = Number(textScale) > 0 && Number(textScale) <= 1 ? Number(textScale) : 1;
+    const effMax = Math.max(10, (fixed ? Math.max(10, fixed - pad * 2) : maxTextWidth) * scale);
     const src = String(text ?? '') || 'メモ';
     const lines = [];
     for (const para of src.split('\n')) {
@@ -87,10 +88,24 @@
     const bx = Math.min(Math.max(px, x + halfH), x + w - halfH);
     return [{ x: bx - halfH, y: py }, { x: bx + halfH, y: py }];
   }
+  // 形ごとの文字幅係数（lib/drawing.mjs の BALLOON_TEXT_SCALE と同じ表）
+  const BALLOON_TEXT_SCALE = {
+    round: 1, oval: 0.9, moko: 0.92, giza: 0.85, think: 0.9,
+    heart: 0.6, pentagon: 0.85, hexagon: 0.88, wave: 0.92, burst: 0.78,
+    flower: 0.88, drop: 0.72, tall: 0.7, blob: 0.88, trapezoid: 0.88, twin: 0.8,
+  };
+  function balloonTextScale(shape) {
+    return BALLOON_TEXT_SCALE[BALLOON_SHAPE_IDS.includes(shape) ? shape : 'round'];
+  }
+  // 三角のしっぽを描く形かどうか（lib/drawing.mjs の balloonHasTail と同じ判定）
+  function balloonHasTail(shape) {
+    const s = BALLOON_SHAPE_IDS.includes(shape) ? shape : 'round';
+    return s !== 'think' && s !== 'heart' && s !== 'wave' && s !== 'burst' && s !== 'drop' && s !== 'twin';
+  }
   // 吹き出しの箱（左端=o.x、下端=o.y。サイズはレイアウトから決まり上に伸びる）とレイアウト。
   // o.w があれば箱幅はその値になり、文字はその幅で折り返される
   function balloonBox(o) {
-    const lay = balloonLayout(o.text || 'メモ', o.size || 17, 250, o.w || 0);
+    const lay = balloonLayout(o.text || 'メモ', o.size || 17, 250, o.w || 0, balloonTextScale(o.shape));
     return { box: { x: o.x, y: o.y - lay.h, w: lay.w, h: lay.h }, lay };
   }
   // 回転角（度）を -180〜180 に正規化（lib/drawing.mjs の normalizeRot と同じ計算）
@@ -151,53 +166,178 @@
     return tip;
   }
   // 吹き出しの形（lib/drawing.mjs の BALLOON_SHAPES と id・並び順を一致させること）
-  const BALLOON_SHAPES = [['round', '角丸'], ['oval', '楕円'], ['moko', 'もこもこ'], ['giza', 'ギザギザ']];
+  const BALLOON_SHAPES = [
+    ['round', '角丸'], ['oval', '楕円'], ['moko', 'もこもこ'], ['giza', 'ギザギザ'],
+    ['think', '思考'], ['heart', 'ハート'], ['pentagon', '五角形'], ['hexagon', '六角形'],
+    ['wave', 'なみなみ'], ['burst', '爆発'], ['flower', '花形'], ['drop', 'しずく'],
+    ['tall', '縦長'], ['blob', 'いびつ'], ['trapezoid', '台形'], ['twin', 'ふたつ丸'],
+  ];
   const BALLOON_SHAPE_IDS = BALLOON_SHAPES.map(([id]) => id);
+  // もこもこの弧列（lib/drawing.mjs の mokoArcs と同じ計算。flower は大きめの弧を 8〜10 枚に絞る）
+  function mokoArcs(cx, cy, rx, ry, arcLen = 22, minN = 6, maxN = Infinity) {
+    const STEPS = 720;
+    const pts = [];
+    for (let i = 0; i <= STEPS; i++) {
+      const a = -Math.PI / 2 + (i / STEPS) * Math.PI * 2;
+      pts.push({ x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) });
+    }
+    const cum = [0];
+    for (let i = 1; i <= STEPS; i++) {
+      cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+    }
+    const total = cum[STEPS];
+    const n = Math.min(maxN, Math.max(minN, Math.round(total / arcLen)));
+    const bounds = [];
+    let j = 0;
+    for (let k = 0; k < n; k++) {
+      const t = (total * k) / n;
+      while (j < STEPS && cum[j] < t) j++;
+      bounds.push(pts[j]);
+    }
+    const arcs = [];
+    for (let i = 0; i < n; i++) {
+      const p0 = bounds[i], p1 = bounds[(i + 1) % n];
+      const acx = (p0.x + p1.x) / 2, acy = (p0.y + p1.y) / 2;
+      const r = Math.hypot(p1.x - p0.x, p1.y - p0.y) / 2;
+      const a0 = Math.atan2(p0.y - acy, p0.x - acx);
+      arcs.push({ cx: acx, cy: acy, r, a0, a1: a0 + Math.PI });
+    }
+    return arcs;
+  }
+  // 思考吹き出しの小丸チェーン（lib/drawing.mjs の thinkChain と同じ計算）
+  function thinkChain(box, tip) {
+    const { x, y, w, h } = box;
+    const cx = x + w / 2, cy = y + h / 2, rx = w / 2, ry = h / 2;
+    const t = tip && Number.isFinite(tip.x) && Number.isFinite(tip.y) ? tip : { x: cx, y: y + h + 44 };
+    let dx = t.x - cx, dy = t.y - cy;
+    let dist = Math.hypot(dx, dy);
+    if (dist < 1) { dx = 0; dy = 1; dist = 1; }
+    const ux = dx / dist, uy = dy / dist;
+    const s = 1 / Math.sqrt((ux / rx) ** 2 + (uy / ry) ** 2);
+    const start = { x: cx + ux * s, y: cy + uy * s };
+    const r0 = Math.max(5, Math.min(14, Math.min(w, h) * 0.1));
+    const fr = [0.3, 0.58, 0.84], rf = [1, 0.68, 0.42];
+    const chain = [];
+    for (let i = 0; i < 3; i++) {
+      chain.push({
+        cx: start.x + (t.x - start.x) * fr[i],
+        cy: start.y + (t.y - start.y) * fr[i],
+        r: Math.max(2.5, r0 * rf[i]),
+      });
+    }
+    return chain;
+  }
+  // ハートの輪郭（lib/drawing.mjs の heartSegments と同じ計算）
+  function heartSegments(box) {
+    const { x, y, w, h } = box;
+    const cx = x + w / 2;
+    const B = { x: cx, y: y + h };
+    const L = { x, y: y + h * 0.34 };
+    const N = { x: cx, y: y + h * 0.3 };
+    const R = { x: x + w, y: y + h * 0.34 };
+    return [
+      { t: 'M', x: B.x, y: B.y },
+      { t: 'C', x1: x + w * 0.08, y1: y + h * 0.72, x2: x, y2: y + h * 0.55, x: L.x, y: L.y },
+      { t: 'C', x1: x, y1: y + h * 0.06, x2: cx - w * 0.22, y2: y + h * 0.02, x: N.x, y: N.y },
+      { t: 'C', x1: cx + w * 0.22, y1: y + h * 0.02, x2: x + w, y2: y + h * 0.06, x: R.x, y: R.y },
+      { t: 'C', x1: x + w, y1: y + h * 0.55, x2: x + w * 0.92, y2: y + h * 0.72, x: B.x, y: B.y },
+    ];
+  }
+  // しずくの輪郭（lib/drawing.mjs の dropSegments と同じ計算）
+  function dropSegments(box) {
+    const { x, y, w, h } = box;
+    const cx = x + w / 2;
+    const B = { x: cx, y: y + h };
+    const R = { x: x + w, y: y + h * 0.45 };
+    const T = { x: cx, y };
+    const L = { x, y: y + h * 0.45 };
+    return [
+      { t: 'M', x: B.x, y: B.y },
+      { t: 'C', x1: x + w * 0.75, y1: y + h * 0.8, x2: x + w, y2: y + h * 0.68, x: R.x, y: R.y },
+      { t: 'C', x1: x + w, y1: y + h * 0.18, x2: cx + w * 0.2, y2: y, x: T.x, y: T.y },
+      { t: 'C', x1: cx - w * 0.2, y1: y, x2: x, y2: y + h * 0.18, x: L.x, y: L.y },
+      { t: 'C', x1: x, y1: y + h * 0.68, x2: x + w * 0.25, y2: y + h * 0.8, x: B.x, y: B.y },
+    ];
+  }
+  // ふたつ丸の union 輪郭（lib/drawing.mjs の twinOutline と同じ計算）
+  function twinOutline(box) {
+    const { x, y, w, h } = box;
+    const cx = x + w / 2, cy = y + h / 2, u = Math.min(w, h);
+    const c1 = { cx: cx - u * 0.28, cy: cy + u * 0.1, r: u * 0.46 };
+    const c2 = { cx: cx + u * 0.3, cy: cy - u * 0.16, r: u * 0.34 };
+    const dx = c2.cx - c1.cx, dy = c2.cy - c1.cy;
+    const d = Math.hypot(dx, dy);
+    const th = Math.atan2(dy, dx);
+    const a1 = Math.acos(Math.min(1, Math.max(-1, (d * d + c1.r * c1.r - c2.r * c2.r) / (2 * d * c1.r))));
+    const a2 = Math.acos(Math.min(1, Math.max(-1, (d * d + c2.r * c2.r - c1.r * c1.r) / (2 * d * c2.r))));
+    const arcs = [
+      { cx: c1.cx, cy: c1.cy, r: c1.r, a0: th + a1, a1: th - a1 + Math.PI * 2 },
+      { cx: c2.cx, cy: c2.cy, r: c2.r, a0: th + Math.PI + a2, a1: th + Math.PI - a2 + Math.PI * 2 },
+    ];
+    return { kind: 'arcs', arcs, circles: [c1, c2] };
+  }
   // 吹き出しの輪郭（lib/drawing.mjs の balloonOutline と同じ計算）
-  function balloonOutline(shape, box) {
+  function balloonOutline(shape, box, tip) {
     const { x, y, w, h } = box;
     const s = BALLOON_SHAPE_IDS.includes(shape) ? shape : 'round';
     const cx = x + w / 2, cy = y + h / 2, rx = w / 2, ry = h / 2;
     if (s === 'oval') return { kind: 'ellipse', cx, cy, rx, ry };
-    if (s === 'giza') {
+    if (s === 'giza' || s === 'burst') {
+      const spikes = s === 'burst' ? 24 : 14;
+      const outer = s === 'burst' ? 1.22 : 1.18;
+      const inner = s === 'burst' ? 0.8 : 0.88;
       const points = [];
-      for (let i = 0; i < 14 * 2; i++) {
-        const a = -Math.PI / 2 + (i / (14 * 2)) * Math.PI * 2;
-        const f = i % 2 === 0 ? 1.18 : 0.88;
+      for (let i = 0; i < spikes * 2; i++) {
+        const a = -Math.PI / 2 + (i / (spikes * 2)) * Math.PI * 2;
+        const f = i % 2 === 0 ? outer : inner;
         points.push({ x: cx + rx * f * Math.cos(a), y: cy + ry * f * Math.sin(a) });
       }
       return { kind: 'polygon', points };
     }
-    if (s === 'moko') {
-      const STEPS = 720;
-      const pts = [];
-      for (let i = 0; i <= STEPS; i++) {
-        const a = -Math.PI / 2 + (i / STEPS) * Math.PI * 2;
-        pts.push({ x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) });
-      }
-      const cum = [0];
-      for (let i = 1; i <= STEPS; i++) {
-        cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
-      }
-      const total = cum[STEPS];
-      const n = Math.max(6, Math.round(total / 22));
-      const bounds = [];
-      let j = 0;
-      for (let k = 0; k < n; k++) {
-        const t = (total * k) / n;
-        while (j < STEPS && cum[j] < t) j++;
-        bounds.push(pts[j]);
-      }
-      const arcs = [];
-      for (let i = 0; i < n; i++) {
-        const p0 = bounds[i], p1 = bounds[(i + 1) % n];
-        const acx = (p0.x + p1.x) / 2, acy = (p0.y + p1.y) / 2;
-        const r = Math.hypot(p1.x - p0.x, p1.y - p0.y) / 2;
-        const a0 = Math.atan2(p0.y - acy, p0.x - acx);
-        arcs.push({ cx: acx, cy: acy, r, a0, a1: a0 + Math.PI });
-      }
-      return { kind: 'arcs', arcs };
+    if (s === 'moko') return { kind: 'arcs', arcs: mokoArcs(cx, cy, rx, ry) };
+    if (s === 'think') return { kind: 'arcs', arcs: mokoArcs(cx, cy, rx, ry), chain: thinkChain(box, tip) };
+    if (s === 'heart') return { kind: 'path', segments: heartSegments(box), closed: true };
+    if (s === 'pentagon' || s === 'hexagon') {
+      const degs = s === 'pentagon' ? [18, 90, 162, 234, 306] : [30, 90, 150, 210, 270, 330];
+      const points = degs.map((d) => {
+        const a = (d * Math.PI) / 180;
+        return { x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) };
+      });
+      return { kind: 'polygon', points };
     }
+    if (s === 'wave') {
+      const points = [];
+      const SAMPLES = 160;
+      for (let i = 0; i < SAMPLES; i++) {
+        const a = -Math.PI / 2 + (i / SAMPLES) * Math.PI * 2;
+        const f = 1 + 0.06 * Math.sin(a * 16);
+        points.push({ x: cx + rx * f * Math.cos(a), y: cy + ry * f * Math.sin(a) });
+      }
+      return { kind: 'polygon', points };
+    }
+    if (s === 'flower') return { kind: 'arcs', arcs: mokoArcs(cx, cy, rx, ry, 60, 8, 10) };
+    if (s === 'drop') return { kind: 'path', segments: dropSegments(box), closed: true };
+    if (s === 'tall') return { kind: 'ellipse', cx, cy, rx: Math.min(rx, ry * 0.75), ry };
+    if (s === 'blob') {
+      const points = [];
+      const SAMPLES = 120;
+      for (let i = 0; i < SAMPLES; i++) {
+        const a = -Math.PI / 2 + (i / SAMPLES) * Math.PI * 2;
+        const f = 1 + 0.1 * Math.sin(a * 3 + 0.7) + 0.06 * Math.sin(a * 5 + 2.1) + 0.04 * Math.sin(a * 8 + 4.0);
+        points.push({ x: cx + rx * f * Math.cos(a), y: cy + ry * f * Math.sin(a) });
+      }
+      return { kind: 'polygon', points };
+    }
+    if (s === 'trapezoid') {
+      return {
+        kind: 'polygon',
+        points: [
+          { x: x + w * 0.18, y }, { x: x + w * 0.82, y },
+          { x: x + w, y: y + h }, { x, y: y + h },
+        ],
+      };
+    }
+    if (s === 'twin') return twinOutline(box);
     return { kind: 'roundRect', x, y, w, h, r: Math.min(8, w / 2, h / 2) }; // 角丸8は豆図ノードに合わせた
   }
   // 塗り色の解決: 'transparent' は塗りなし、未指定は def
@@ -635,11 +775,13 @@
     // ローカル座標（回転を打ち消した座標）での当たり判定
     hitObj(o, p) {
       if (o.type === 'balloon') {
-        // 吹き出し: 箱の矩形内、またはしっぽの先端付近で当てる
+        // 吹き出し: 箱の矩形内、またはしっぽの先端付近で当てる（しっぽの無い形は箱のみ）
         const { box } = balloonBox(o);
         if (p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h) return true;
-        const tip = balloonTip(o);
-        if (Math.hypot(p.x - tip.x, p.y - tip.y) <= 16) return true;
+        if (balloonHasTail(o.shape) || o.shape === 'think') {
+          const tip = balloonTip(o);
+          if (Math.hypot(p.x - tip.x, p.y - tip.y) <= 16) return true;
+        }
         return false;
       }
       if (['line', 'arrow', 'leader', 'range', 'dimension'].includes(o.type)) {
@@ -731,7 +873,7 @@
           if (sel) {
             const lp = this.toLocal(sel, p);
             // 吹き出し（選択中）のしっぽ先端をつかんだら、先端だけを動かす
-            if (sel.type === 'balloon') {
+            if (sel.type === 'balloon' && (balloonHasTail(sel.shape) || sel.shape === 'think')) {
               const tip = balloonTip(sel);
               if (Math.hypot(lp.x - tip.x, lp.y - tip.y) <= 14) { drag = { tip: true, o: sel }; return; }
             }
@@ -919,7 +1061,7 @@
           c.setLineDash([]); c.fillStyle = '#ffffff'; c.strokeStyle = '#1a73e8'; c.lineWidth = 2;
           for (const [hx, hy] of [[o.x, o.y], [o.x2, o.y2]]) { c.fillRect(hx - 6, hy - 6, 12, 12); c.strokeRect(hx - 6, hy - 6, 12, 12); }
         }
-        if (o.type === 'balloon') { // 吹き出しのしっぽ先端ハンドル（ドラッグで先端だけ動く）
+        if (o.type === 'balloon' && (balloonHasTail(o.shape) || o.shape === 'think')) { // 吹き出しのしっぽ先端ハンドル（ドラッグで先端だけ動く。think は小丸チェーンの向き）
           const tip = balloonTip(o);
           c.setLineDash([]); c.fillStyle = '#ffffff'; c.strokeStyle = '#e60012'; c.lineWidth = 2;
           c.beginPath(); c.arc(tip.x, tip.y, 7, 0, Math.PI * 2); c.fill(); c.stroke();
@@ -1057,38 +1199,63 @@
           const size = o.size || 17;
           const { box, lay } = balloonBox(o);
           const bf = fillFor(o, '#ffffff');
-          // しっぽ（箱より先に描き、付け根の線を箱で隠す）。塗りは箱と同じ、輪郭は箱の線色
+          const shape = BALLOON_SHAPE_IDS.includes(o.shape) ? o.shape : 'round';
           const tip = balloonTip(o);
-          const base = balloonTailBase(box, tip);
-          c.beginPath();
-          c.moveTo(base[0].x, base[0].y); c.lineTo(tip.x, tip.y); c.lineTo(base[1].x, base[1].y); c.closePath();
-          if (bf) { c.fillStyle = bf; c.fill(); }
-          c.stroke();
+          const outline = balloonOutline(shape, box, tip);
+          // しっぽ（箱より先に描き、付け根の線を箱で隠す）。塗りは箱と同じ、輪郭は箱の線色。
+          // think は三角の代わりに小丸チェーン、heart/wave/burst/drop/twin はしっぽなし
+          if (balloonHasTail(shape)) {
+            const base = balloonTailBase(box, tip);
+            c.beginPath();
+            c.moveTo(base[0].x, base[0].y); c.lineTo(tip.x, tip.y); c.lineTo(base[1].x, base[1].y); c.closePath();
+            if (bf) { c.fillStyle = bf; c.fill(); }
+            c.stroke();
+          } else if (shape === 'think' && outline.chain) {
+            for (const cc of outline.chain) {
+              c.beginPath(); c.arc(cc.cx, cc.cy, cc.r, 0, Math.PI * 2);
+              if (bf) { c.fillStyle = bf; c.fill(); }
+              c.stroke();
+            }
+          }
           // 本体: 形（shape）で輪郭を変える。箱の矩形（左端=o.x、下端=o.y、サイズはレイアウト）が基準
-          const outline = balloonOutline(o.shape, box);
           c.beginPath();
           if (outline.kind === 'ellipse') {
             c.ellipse(outline.cx, outline.cy, outline.rx, outline.ry, 0, 0, Math.PI * 2);
           } else if (outline.kind === 'arcs') {
-            // もこもこ: 半円弧をつないで閉じたパスにする（塗りつぶし可）
+            // もこもこ・花形・ふたつ丸: 半円弧（ふたつ丸は2円の外側の弧）をつないで閉じたパスにする（塗りつぶし可）
             const a0 = outline.arcs[0];
             c.moveTo(a0.cx + a0.r * Math.cos(a0.a0), a0.cy + a0.r * Math.sin(a0.a0));
             for (const a of outline.arcs) c.arc(a.cx, a.cy, a.r, a.a0, a.a1, false);
             c.closePath();
           } else if (outline.kind === 'polygon') {
-            // ギザギザ: 外内交互の点列ポリゴン（塗りつぶし可）
+            // ギザギザ・爆発・多角形・なみなみ・いびつ: 点列ポリゴン（塗りつぶし可）
             outline.points.forEach((p, i) => { if (i === 0) c.moveTo(p.x, p.y); else c.lineTo(p.x, p.y); });
+            c.closePath();
+          } else if (outline.kind === 'path') {
+            // ハート・しずく: ベジェ曲線のパス（塗りつぶし可）
+            for (const seg of outline.segments) {
+              if (seg.t === 'M') c.moveTo(seg.x, seg.y);
+              else c.bezierCurveTo(seg.x1, seg.y1, seg.x2, seg.y2, seg.x, seg.y);
+            }
             c.closePath();
           } else {
             c.roundRect(box.x, box.y, box.w, box.h, outline.r);
           }
           if (bf) { c.fillStyle = bf; c.fill(); }
           c.stroke();
-          // 文字: 複数行を左寄せで1行ずつ描く
+          // 文字: 複数行を1行ずつ描く。ハートだけは中央寄せで内側の帯に置く
           c.fillStyle = o.textColor || '#111'; c.font = `${size}px sans-serif`;
-          lay.lines.forEach((ln, i) => {
-            c.fillText(ln, box.x + lay.pad, box.y + lay.pad + size + i * lay.lineHeight);
-          });
+          if (shape === 'heart') {
+            c.textAlign = 'center';
+            lay.lines.forEach((ln, i) => {
+              c.fillText(ln, box.x + box.w / 2, box.y + box.h * 0.24 + size + i * lay.lineHeight);
+            });
+            c.textAlign = 'left';
+          } else {
+            lay.lines.forEach((ln, i) => {
+              c.fillText(ln, box.x + lay.pad, box.y + lay.pad + size + i * lay.lineHeight);
+            });
+          }
           break;
         }
         case 'cloud': {
