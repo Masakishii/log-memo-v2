@@ -26,6 +26,8 @@ document.querySelectorAll('nav.tabs button').forEach((b) => {
   b.onclick = () => {
     document.querySelectorAll('nav.tabs button').forEach((x) => x.classList.toggle('on', x === b));
     document.querySelectorAll('.tabpane').forEach((p) => p.classList.toggle('on', p.id === 'tab-' + b.dataset.tab));
+    // エディタのあるタブではページ全体を100dvhに収め、スクロールなしでキャンバスに届くレイアウトにする
+    document.body.classList.toggle('editor-mode', b.dataset.tab === 'mamezu' || b.dataset.tab === 'photo');
   };
 });
 function showTab(name) { document.querySelector(`nav.tabs button[data-tab="${name}"]`).click(); }

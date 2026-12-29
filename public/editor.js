@@ -610,6 +610,9 @@
   }
   let seq = 0;
   const nid = () => 'o' + (++seq) + Date.now().toString(36);
+  // よく使うツール（最近使ったツール）の保存キーと初期セット
+  const RECENT_TOOLS_KEY = 'lmv2_recent_tools';
+  const DEFAULT_RECENT_TOOLS = ['select', 'freehand', 'text', 'balloon'];
 
   class Editor {
     constructor(container, opts = {}) {
@@ -621,39 +624,102 @@
       this.selected = null;
       this.pendingNode = null;
       this.style = { color: '#e60012', width: 'thin', lineStyle: 'solid', startStyle: 'none', endStyle: 'arrow', pattern: 'diag-up', balloonShape: 'round', stamp: 'ok', fill: 'transparent', textColor: '#111111' };
+      this.recentTools = this.loadRecentTools();
       this.buildDom(container);
+      this.bindOutsideClose();
       this.bind();
       this.draw();
+    }
+    // よく使うツール: 最近使った順に最大4つをブラウザに保存し、ツールバーのチップから即切替できる
+    loadRecentTools() {
+      try {
+        const v = JSON.parse(localStorage.getItem(RECENT_TOOLS_KEY) || 'null');
+        if (Array.isArray(v)) {
+          const ids = v.filter((id) => TOOL_LABEL[id]);
+          if (ids.length) return [...new Set(ids)].slice(0, 4);
+        }
+      } catch (e) { /* 保存が無ければ既定セット */ }
+      return [...DEFAULT_RECENT_TOOLS];
+    }
+    saveRecentTools() {
+      try { localStorage.setItem(RECENT_TOOLS_KEY, JSON.stringify(this.recentTools)); } catch (e) { /* 保存できなくても動作は続ける */ }
+    }
+    pushRecentTool(id) {
+      if (!TOOL_LABEL[id]) return;
+      this.recentTools = [id, ...this.recentTools.filter((x) => x !== id)].slice(0, 4);
+      this.saveRecentTools();
+      this.renderFavChips();
+    }
+    renderFavChips() {
+      if (!this.favToolsEl) return;
+      this.favToolsEl.innerHTML = '';
+      for (const id of this.recentTools) {
+        const b = document.createElement('button'); b.type = 'button';
+        b.className = 'toolbtn fav-chip' + (id === this.tool ? ' on' : '');
+        b.dataset.tool = id; b.textContent = TOOL_LABEL[id] || id;
+        b.onclick = () => this.setTool(id);
+        this.favToolsEl.appendChild(b);
+      }
+    }
+    // パネルの外側（キャンバス含む）を押したらパネルを閉じる。キャンバスへすぐ描き始められるようにするため
+    bindOutsideClose() {
+      document.addEventListener('pointerdown', (ev) => {
+        const t = ev.target;
+        if (this.barEl && this.barEl.contains(t)) return;
+        if (this.toolPanel && this.toolPanel.contains(t)) return;
+        if (this.stylePanel && this.stylePanel.contains(t)) return;
+        this.toggleToolPanel(false);
+        this.toggleStylePanel(false);
+      });
     }
     setTool(id) {
       this.tool = id;
       this.container.querySelectorAll('.toolbtn[data-tool]').forEach((x) => x.classList.toggle('on', x.dataset.tool === id));
       if (this.elCurTool) this.elCurTool.textContent = TOOL_LABEL[id] || id;
+      this.pushRecentTool(id);
       if (id !== 'stamp') this.toggleToolPanel(false);
     }
     toggleToolPanel(open) {
       if (!this.toolPanel) return;
       const show = open !== undefined ? open : this.toolPanel.style.display === 'none';
       this.toolPanel.style.display = show ? '' : 'none';
+      if (show) this.toggleStylePanel(false); // 両方開くと場所を取るので排他にする
     }
     toggleStylePanel(open) {
       if (!this.stylePanel) return;
       const show = open !== undefined ? open : this.stylePanel.style.display === 'none';
       this.stylePanel.style.display = show ? '' : 'none';
+      if (show) this.toggleToolPanel(false);
     }
     buildDom(container) {
       this.container = container;
       container.innerHTML = '';
-      // ツールバー: 常時表示は「現在のツール」「スタイル開閉」だけに絞り、キャンバスを広く使う
-      const bar = document.createElement('div'); bar.className = 'row'; bar.style.marginBottom = '6px';
+      // エディタ全体を縦flexのルート（.editor-root）にまとめ、ツールバー固定＋キャンバスが残り領域を使う。
+      // 100dvhレイアウト自体は index.html の body.editor-mode 用CSSが担う
+      const root = document.createElement('div'); root.className = 'editor-root';
+      this.rootEl = root;
+      container.appendChild(root);
+      // ツールバー: 常時表示は「現在のツール」「よく使うチップ」「スタイル開閉」だけに絞り、キャンバスを広く使う
+      const bar = document.createElement('div'); bar.className = 'row editor-bar'; bar.style.marginBottom = '6px';
+      this.barEl = bar;
       const toolBtn = document.createElement('button'); toolBtn.type = 'button'; toolBtn.className = 'toolbtn';
       this.elCurTool = document.createElement('span'); this.elCurTool.className = 'curtool'; this.elCurTool.textContent = TOOL_LABEL[this.tool] || this.tool;
       toolBtn.appendChild(document.createTextNode('🧰 ツール: ')); toolBtn.appendChild(this.elCurTool);
       toolBtn.onclick = () => this.toggleToolPanel();
       const styleBtn = document.createElement('button'); styleBtn.type = 'button'; styleBtn.className = 'toolbtn'; styleBtn.textContent = '🎨 スタイル';
       styleBtn.onclick = () => this.toggleStylePanel();
-      bar.appendChild(toolBtn); bar.appendChild(styleBtn);
-      container.appendChild(bar);
+      this.favToolsEl = document.createElement('div'); this.favToolsEl.className = 'fav-tools';
+      bar.appendChild(toolBtn); bar.appendChild(this.favToolsEl); bar.appendChild(styleBtn);
+      root.appendChild(bar);
+      this.renderFavChips();
+      // キャンバスラッパ: ツール/スタイルのパネルはこの中に重ねて（オーバーレイ）表示し、開閉でレイアウトが動かないようにする
+      const wrap = document.createElement('div'); wrap.className = 'canvas-wrap';
+      this.canvasWrap = wrap;
+      root.appendChild(wrap);
+      this.canvas = document.createElement('canvas');
+      this.canvas.className = 'editor'; this.canvas.width = this.w; this.canvas.height = this.h;
+      wrap.appendChild(this.canvas);
+      this.ctx = this.canvas.getContext('2d');
       // ツールパネル: カテゴリ別リスト（グループ見出し付き、開閉式）
       const toolPanel = document.createElement('div'); toolPanel.className = 'tool-panel'; toolPanel.style.display = 'none';
       this.toolPanel = toolPanel;
@@ -669,7 +735,7 @@
         }
         toolPanel.appendChild(row);
       }
-      container.appendChild(toolPanel);
+      wrap.appendChild(toolPanel);
       const styleRow = document.createElement('div'); styleRow.className = 'row style-panel'; styleRow.style.margin = '8px 0'; styleRow.style.display = 'none';
       this.stylePanel = styleRow;
       styleRow.innerHTML = `
@@ -689,7 +755,7 @@
         <button type="button" class="toolbtn st-rot-0">回転 0°に戻す</button>
         <button type="button" class="toolbtn st-dup">選択を複写</button>
         <button type="button" class="toolbtn st-del">選択を削除</button>`;
-      container.appendChild(styleRow);
+      wrap.appendChild(styleRow);
       this.el = {};
       for (const k of ['color', 'width', 'line', 'start', 'end', 'pattern', 'bshape', 'text', 'tpl', 'fillmode', 'fill', 'textcolor']) {
         this.el[k] = styleRow.querySelector('.st-' + k);
@@ -723,15 +789,11 @@
       styleRow.querySelector('.st-del').onclick = () => {
         if (this.selected) { this.objects = this.objects.filter((o) => o.id !== this.selected.id); this.selected = null; this.draw(); this.refreshTablePanel(); }
       };
-      this.canvas = document.createElement('canvas');
-      this.canvas.className = 'editor'; this.canvas.width = this.w; this.canvas.height = this.h;
-      container.appendChild(this.canvas);
-      this.ctx = this.canvas.getContext('2d');
       // キャンバス内「表」オブジェクトのその場編集パネル
       this.tablePanel = document.createElement('div');
       this.tablePanel.className = 'card';
       this.tablePanel.style.display = 'none';
-      container.appendChild(this.tablePanel);
+      root.appendChild(this.tablePanel);
       this.tableFocus = null; // {r, c}
     }
     // スタンプピッカー: カテゴリ（現場／記号／一般／絵文字）ごとに選べるグリッド。
