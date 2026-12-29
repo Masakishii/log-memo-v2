@@ -38,6 +38,61 @@
     else t = Math.min(dx !== 0 ? a / Math.abs(dx) : Infinity, dy !== 0 ? b / Math.abs(dy) : Infinity);
     return { x: cx + dx * t, y: cy + dy * t };
   }
+  // 吹き出しのレイアウト計算（lib/drawing.mjs の balloonLayout と同じ計算。
+  // 文字幅は canvas の measureText で実測する）
+  let balloonMeasureCtx = null;
+  function balloonLayout(text, size, maxTextWidth = 250) {
+    const s = Number.isFinite(Number(size)) && Number(size) > 0 ? Number(size) : 17;
+    if (!balloonMeasureCtx) balloonMeasureCtx = document.createElement('canvas').getContext('2d');
+    balloonMeasureCtx.font = `${s}px sans-serif`;
+    const m = (t) => balloonMeasureCtx.measureText(t).width;
+    const lineHeight = s * 1.3;
+    const pad = 10;
+    const src = String(text ?? '') || 'メモ';
+    const lines = [];
+    for (const para of src.split('\n')) {
+      if (para === '') { lines.push(''); continue; }
+      let cur = '';
+      for (const ch of para) {
+        if (cur && m(cur + ch) > maxTextWidth) { lines.push(cur); cur = ch; }
+        else cur += ch;
+      }
+      lines.push(cur);
+    }
+    const textW = lines.reduce((mx, l) => Math.max(mx, m(l)), 0);
+    const w = Math.max(60, Math.ceil(textW) + pad * 2);
+    const h = Math.ceil(lines.length * lineHeight + pad * 2);
+    return { lines, w, h, lineHeight, pad };
+  }
+  // 吹き出しのしっぽの付け根2点（lib/drawing.mjs の balloonTailBase と同じ計算）
+  function balloonTailBase(box, tip) {
+    const { x, y, w, h } = box;
+    const half = 9;
+    const inside = tip.x > x && tip.x < x + w && tip.y > y && tip.y < y + h;
+    if (inside) {
+      const cx = x + w / 2;
+      return [{ x: cx - half, y: y + h }, { x: cx + half, y: y + h }];
+    }
+    const px = Math.min(Math.max(tip.x, x), x + w);
+    const py = Math.min(Math.max(tip.y, y), y + h);
+    if (px === x || px === x + w) {
+      const by = Math.min(Math.max(py, y + half), y + h - half);
+      return [{ x: px, y: by - half }, { x: px, y: by + half }];
+    }
+    const bx = Math.min(Math.max(px, x + half), x + w - half);
+    return [{ x: bx - half, y: py }, { x: bx + half, y: py }];
+  }
+  // 吹き出しの箱（左端=o.x、下端=o.y。サイズはレイアウトから決まり上に伸びる）とレイアウト
+  function balloonBox(o) {
+    const lay = balloonLayout(o.text || 'メモ', o.size || 17);
+    return { box: { x: o.x, y: o.y - lay.h, w: lay.w, h: lay.h }, lay };
+  }
+  // しっぽの先端: (x2, y2)。アンカーとほぼ同点（クリックだけで作った場合）は箱の下に短いしっぽ
+  function balloonTip(o) {
+    const tip = { x: o.x2 || 0, y: o.y2 || 0 };
+    if (Math.hypot(tip.x - o.x, tip.y - o.y) < 4) return { x: o.x + 18, y: o.y + 26 };
+    return tip;
+  }
   // 塗り色の解決: 'transparent' は塗りなし、未指定は def
   function fillFor(o, def) {
     if (o.fill === 'transparent') return null;
@@ -444,6 +499,14 @@
     hit(p) {
       for (let i = this.objects.length - 1; i >= 0; i--) {
         const o = this.objects[i];
+        if (o.type === 'balloon') {
+          // 吹き出し: 箱の矩形内、またはしっぽの先端付近で当てる
+          const { box } = balloonBox(o);
+          if (p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h) return o;
+          const tip = balloonTip(o);
+          if (Math.hypot(p.x - tip.x, p.y - tip.y) <= 16) return o;
+          continue;
+        }
         if (['line', 'arrow', 'leader', 'range', 'dimension'].includes(o.type)) {
           // 線系は中心からの距離ではなく、線分からの距離で当てる（長い線の端でも選べる）
           const dx = o.x2 - o.x, dy = o.y2 - o.y;
@@ -708,12 +771,25 @@
         }
         case 'balloon': {
           this.strokeSetup(c, o);
-          const w = Math.max(90, (o.text || '').length * 19 + 20), h = 40;
+          const size = o.size || 17;
+          const { box, lay } = balloonBox(o);
           const bf = fillFor(o, '#ffffff');
-          c.beginPath(); c.roundRect(o.x, o.y - h, w, h, 10);
+          // しっぽ（箱より先に描き、付け根の線を箱で隠す）。塗りは箱と同じ、輪郭は箱の線色
+          const tip = balloonTip(o);
+          const base = balloonTailBase(box, tip);
+          c.beginPath();
+          c.moveTo(base[0].x, base[0].y); c.lineTo(tip.x, tip.y); c.lineTo(base[1].x, base[1].y); c.closePath();
           if (bf) { c.fillStyle = bf; c.fill(); }
           c.stroke();
-          c.fillStyle = o.textColor || '#111'; c.font = '17px sans-serif'; c.fillText(o.text || 'メモ', o.x + 9, o.y - 14);
+          // 箱: 左端=o.x、下端=o.y（従来どおり）。サイズはレイアウトから決める
+          c.beginPath(); c.roundRect(box.x, box.y, box.w, box.h, 10);
+          if (bf) { c.fillStyle = bf; c.fill(); }
+          c.stroke();
+          // 文字: 複数行を左寄せで1行ずつ描く
+          c.fillStyle = o.textColor || '#111'; c.font = `${size}px sans-serif`;
+          lay.lines.forEach((ln, i) => {
+            c.fillText(ln, box.x + lay.pad, box.y + lay.pad + size + i * lay.lineHeight);
+          });
           break;
         }
         case 'cloud': {
