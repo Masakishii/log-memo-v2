@@ -195,6 +195,10 @@
     const b = objBounds(o);
     return { x: b.x + b.w / 2, y: b.y + b.h / 2 };
   }
+  // 矩形同士の重なり判定（範囲選択でオブジェクトの外接矩形とラバーバンドを比べる）
+  function rectsOverlap(a, b) {
+    return a.x <= b.x + b.w && b.x <= a.x + a.w && a.y <= b.y + b.h && b.y <= a.y + a.h;
+  }
   // しっぽの先端: (x2, y2)。アンカーとほぼ同点（クリックだけで作った場合）は箱の下に短いしっぽ
   function balloonTip(o) {
     const tip = { x: o.x2 || 0, y: o.y2 || 0 };
@@ -645,6 +649,8 @@
   // よく使うツール（最近使ったツール）の保存キーと初期セット
   const RECENT_TOOLS_KEY = 'lmv2_recent_tools';
   const DEFAULT_RECENT_TOOLS = ['select', 'freehand', 'text', 'balloon'];
+  // ツールバーに固定表示する5ツール（一覧ドロワーを開かなくても押せる）
+  const FIXED_BAR_TOOLS = ['line', 'shape-rect', 'arrow', 'hatch', 'cloud'];
 
   class Editor {
     constructor(container, opts = {}) {
@@ -653,7 +659,16 @@
       this.objects = [];
       this.bgImage = null;
       this.tool = 'select';
-      this.selected = null;
+      // 複数選択: selSet が選択中の id 集合（正）で、selected はその代表
+      // （スタイルパネル・表パネル・ハンドルの対象）。this.selected への単一代入は
+      // 従来どおり「その1つだけを選択」として selSet も追随させる
+      this.selSet = new Set();
+      this._selected = null;
+      Object.defineProperty(this, 'selected', {
+        get() { return this._selected; },
+        set(o) { this._selected = o || null; this.selSet = new Set(o ? [o.id] : []); },
+      });
+      this.band = null; // 範囲選択（ラバーバンド）の矩形。ドラッグ中だけ持つ
       this.pendingNode = null;
       this.style = { color: '#e60012', width: 'thin', lineStyle: 'solid', startStyle: 'none', endStyle: 'arrow', pattern: 'diag-up', balloonShape: 'round', balloonTail: 'curve', stamp: 'ok', fill: 'transparent', textColor: '#111111' };
       this.recentTools = this.loadRecentTools();
@@ -741,7 +756,23 @@
       const styleBtn = document.createElement('button'); styleBtn.type = 'button'; styleBtn.className = 'toolbtn'; styleBtn.textContent = '🎨 スタイル';
       styleBtn.onclick = () => this.toggleStylePanel();
       this.favToolsEl = document.createElement('div'); this.favToolsEl.className = 'fav-tools';
-      bar.appendChild(toolBtn); bar.appendChild(this.favToolsEl); bar.appendChild(styleBtn);
+      // よく使う5ツール（直線／四角／矢印／ハッチ／雲マーク）はツールバーに固定表示し、
+      // 一覧ドロワーを開かなくても押せるようにする
+      const fixedToolsEl = document.createElement('div'); fixedToolsEl.className = 'fav-tools fixed-tools';
+      for (const id of FIXED_BAR_TOOLS) {
+        const b = document.createElement('button'); b.type = 'button';
+        b.className = 'toolbtn fav-chip fixed-tool' + (id === this.tool ? ' on' : '');
+        b.dataset.tool = id; b.textContent = TOOL_LABEL[id] || id;
+        b.onclick = () => this.setTool(id);
+        fixedToolsEl.appendChild(b);
+      }
+      this.fixedToolsEl = fixedToolsEl;
+      // 削除ボタンもツールバーに常時表示する（選択中が無ければ無効表示）
+      const barDelBtn = document.createElement('button'); barDelBtn.type = 'button';
+      barDelBtn.className = 'toolbtn bar-del'; barDelBtn.textContent = '🗑 削除'; barDelBtn.disabled = true;
+      barDelBtn.onclick = () => this.deleteSelected();
+      this.barDelBtn = barDelBtn;
+      bar.appendChild(toolBtn); bar.appendChild(this.favToolsEl); bar.appendChild(fixedToolsEl); bar.appendChild(barDelBtn); bar.appendChild(styleBtn);
       root.appendChild(bar);
       this.renderFavChips();
       // キャンバスラッパ: ツール/スタイルのパネルはこの中に重ねて（オーバーレイ）表示し、開閉でレイアウトが動かないようにする
@@ -820,9 +851,7 @@
       styleRow.querySelector('.st-rot-r').onclick = () => this.rotateSelected(15);
       styleRow.querySelector('.st-rot-0').onclick = () => this.rotateSelected(0);
       styleRow.querySelector('.st-dup').onclick = () => this.duplicateSelected();
-      styleRow.querySelector('.st-del').onclick = () => {
-        if (this.selected) { this.objects = this.objects.filter((o) => o.id !== this.selected.id); this.selected = null; this.draw(); this.refreshTablePanel(); }
-      };
+      styleRow.querySelector('.st-del').onclick = () => this.deleteSelected();
       // キャンバス内「表」オブジェクトのその場編集パネル
       this.tablePanel = document.createElement('div');
       this.tablePanel.className = 'card';
@@ -969,14 +998,42 @@
       tplRow.appendChild(apply);
       panel.appendChild(tplRow);
     }
+    // 選択中オブジェクトの一覧（selSet が正、並びはオブジェクトの順）
+    selectedObjects() {
+      return this.objects.filter((o) => this.selSet.has(o.id));
+    }
+    // 代表（selected）だけを差し替える（選択集合は変えない）
+    setPrimary(o) { this._selected = o || null; }
+    // オブジェクトを (dx, dy) だけ移動する（グループ移動用）。
+    // edge は接続先ノードから導出されるので動かさない。自由線は点列ごとずらす
+    moveObjBy(o, dx, dy) {
+      if ((!dx && !dy) || o.type === 'edge') return;
+      if (o.type === 'freehand' && Array.isArray(o.points)) {
+        for (const pt of o.points) { pt.x += dx; pt.y += dy; }
+      }
+      o.x += dx; o.y += dy; o.x2 += dx; o.y2 += dy;
+    }
+    // 選択中を全部削除する（ツールバーの削除ボタン・スタイルパネルの削除・Deleteキー共通）
+    deleteSelected() {
+      const targets = this.selectedObjects();
+      if (!targets.length) return;
+      const ids = new Set(targets.map((o) => o.id));
+      this.objects = this.objects.filter((o) => !ids.has(o.id));
+      this.selected = null;
+      this.draw(); this.refreshTablePanel();
+    }
     applyStyle() {
-      if (!this.selected) return;
-      Object.assign(this.selected, {
-        color: this.style.color, width: this.style.width, lineStyle: this.style.lineStyle,
-        startStyle: this.style.startStyle, endStyle: this.style.endStyle, pattern: this.style.pattern,
-        shape: this.style.balloonShape, tail: this.style.balloonTail,
-        fill: this.style.fill, textColor: this.style.textColor,
-      });
+      // スタイル変更は複数選択時も選択中全員に適用する
+      const targets = this.selectedObjects();
+      if (!targets.length) return;
+      for (const o of targets) {
+        Object.assign(o, {
+          color: this.style.color, width: this.style.width, lineStyle: this.style.lineStyle,
+          startStyle: this.style.startStyle, endStyle: this.style.endStyle, pattern: this.style.pattern,
+          shape: this.style.balloonShape, tail: this.style.balloonTail,
+          fill: this.style.fill, textColor: this.style.textColor,
+        });
+      }
       this.draw();
     }
     setBgImage(img) { this.bgImage = img; this.draw(); }
@@ -1115,7 +1172,8 @@
         const p = this.pos(ev);
         if (this.tool === 'select') {
           const sel = this.selected;
-          if (sel) {
+          const single = this.selSet.size <= 1; // ハンドル類は単一選択のときだけ扱う
+          if (sel && single) {
             const lp = this.toLocal(sel, p);
             // 吹き出し（選択中）のしっぽ先端をつかんだら、先端だけを動かす
             if (sel.type === 'balloon' && balloonTipActive(sel)) {
@@ -1132,11 +1190,36 @@
               drag = { resize: true, o: sel, center: objCenter(sel), startLocal: lp, orig: JSON.parse(JSON.stringify(sel)) };
               return;
             }
+            const col = this.tableColBorder(p);
+            if (col >= 0) { drag = { col: true, o: sel, index: col, lastX: p.x }; return; }
           }
-          const col = this.tableColBorder(p);
-          if (col >= 0) { drag = { col: true, o: this.selected, index: col, lastX: p.x }; return; }
-          const o = this.hit(p); this.selected = o;
-          if (o) { drag = { o, dx: p.x - o.x, dy: p.y - o.y, dx2: p.x - o.x2, dy2: p.y - o.y2 }; this.syncStyleFrom(o); this.toggleStylePanel(true); }
+          const o = this.hit(p);
+          if (ev.shiftKey) {
+            // Shift+タップ／Shift+クリック: 選択集合への追加・解除
+            if (o) {
+              if (this.selSet.has(o.id)) {
+                this.selSet.delete(o.id);
+                if (this.selected === o) this.setPrimary(this.selectedObjects()[0] || null);
+              } else {
+                this.selSet.add(o.id);
+                this.setPrimary(o);
+                this.syncStyleFrom(o);
+              }
+            }
+            this.draw(); this.refreshTablePanel(); return;
+          }
+          if (o) {
+            // 選択集合に入っているものを掴んだら集合ごと移動、入っていなければ単一選択に切り替える
+            if (!this.selSet.has(o.id)) this.selected = o;
+            else this.setPrimary(o);
+            drag = { group: true, lastX: p.x, lastY: p.y };
+            this.syncStyleFrom(o); this.toggleStylePanel(true);
+            this.draw(); this.refreshTablePanel(); return;
+          }
+          // 空き地からドラッグ: 範囲選択（ラバーバンド）を始める。まず選択を解除する
+          this.selected = null;
+          drag = { band: true, x0: p.x, y0: p.y };
+          this.band = { x: p.x, y: p.y, w: 0, h: 0 };
           this.draw(); this.refreshTablePanel(); return;
         }
         if (this.tool === 'connect') {
@@ -1174,6 +1257,10 @@
         // 2点系・自由線・四角／丸
         const type = this.tool === 'freehand' ? 'freehand' : this.tool.startsWith('shape-') ? this.tool.slice(6) : this.tool;
         drawing = this.baseObj(type, p);
+        // 直線ツールで引いた線は矢印にしない（両端とも端点記号なしを既定にする）。
+        // 矢印ツールは従来どおり。直線に後から矢印を付けたいときは、選択して
+        // スタイルパネルの始点/終点で端点記号を選べば付け直せる
+        if (drawing.type === 'line') { drawing.startStyle = 'none'; drawing.endStyle = 'none'; }
         if (drawing.type === 'freehand') drawing.points = [p];
         if (drawing.type === 'rect' || drawing.type === 'ellipse') { drawing.w = 0; drawing.h = 0; }
         this.objects.push(drawing); this.selected = drawing;
@@ -1236,15 +1323,26 @@
           drag.lastX = p.x;
           this.draw(); return;
         }
-        if (drag) {
-          const nx = p.x - drag.dx, ny = p.y - drag.dy;
-          if (drag.o.type === 'freehand' && Array.isArray(drag.o.points)) {
-            // 自由線は点列ごと一緒に動かす
-            const ddx = nx - drag.o.x, ddy = ny - drag.o.y;
-            for (const pt of drag.o.points) { pt.x += ddx; pt.y += ddy; }
+        if (drag && drag.band) {
+          // 範囲選択: ラバーバンドを更新し、重なったオブジェクトをその場で選択する
+          // （edge は接続先に従属するので対象にしない。ごく小さい矩形では選択しない）
+          const r = {
+            x: Math.min(drag.x0, p.x), y: Math.min(drag.y0, p.y),
+            w: Math.abs(p.x - drag.x0), h: Math.abs(p.y - drag.y0),
+          };
+          this.band = r;
+          if (r.w > 4 || r.h > 4) {
+            const hits = this.objects.filter((o) => o.type !== 'edge' && rectsOverlap(objBounds(o), r));
+            this.selSet = new Set(hits.map((o) => o.id));
+            this.setPrimary(hits.length ? hits[hits.length - 1] : null);
           }
-          drag.o.x = nx; drag.o.y = ny;
-          drag.o.x2 = p.x - drag.dx2; drag.o.y2 = p.y - drag.dy2;
+          this.draw(); return;
+        }
+        if (drag && drag.group) {
+          // 選択中の複数を一緒に移動する（単一選択でも同じ経路）
+          const dx = p.x - drag.lastX, dy = p.y - drag.lastY;
+          drag.lastX = p.x; drag.lastY = p.y;
+          for (const o of this.selectedObjects()) this.moveObjBy(o, dx, dy);
           this.draw(); return;
         }
         if (drawing) {
@@ -1263,7 +1361,10 @@
           drawing.x2 = drawing.x + drawing.w; drawing.y2 = drawing.y + drawing.h;
           this.draw();
         }
+        const hadBand = !!this.band;
+        this.band = null; // 範囲選択の確定（選択集合はそのまま残る）
         drag = null; drawing = null;
+        if (hadBand) this.draw();
         this.refreshTablePanel();
       };
       this.canvas.addEventListener('pointerup', up);
@@ -1277,6 +1378,15 @@
         ev.preventDefault();
         this.duplicateSelected();
       });
+      // Delete / Backspace で選択中を全部削除する（入力欄にフォーカスがあるときは反応しない）
+      document.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Delete' && ev.key !== 'Backspace') return;
+        if (!this.selSet.size) return;
+        if (ev.target && ev.target.closest && ev.target.closest('input, textarea, select, [contenteditable]')) return;
+        if (!this.canvas.offsetParent) return; // 非表示側のエディタは反応しない
+        ev.preventDefault();
+        this.deleteSelected();
+      });
     }
     // ---- 描画 ----
     draw() {
@@ -1285,10 +1395,10 @@
       c.fillStyle = '#ffffff'; c.fillRect(0, 0, W, H);
       if (this.bgImage) c.drawImage(this.bgImage, 0, 0, W, H);
       for (const o of this.objects) this.drawObj(c, o);
-      if (this.selected) {
-        const o = this.selected;
+      // 選択枠は選択中全員に出す（複数選択対応）。ハンドル類は代表が単一選択のときだけ
+      const selObjs = this.selectedObjects();
+      for (const o of selObjs) {
         c.save();
-        // 選択枠とハンドルは、オブジェクトの回転に合わせて中心まわりに回して描く
         const rot = o.rot || 0;
         if (rot) {
           const ctr = objCenter(o);
@@ -1297,6 +1407,17 @@
         c.strokeStyle = '#1a73e8'; c.setLineDash([6, 4]); c.lineWidth = 2;
         const b = objBounds(o);
         c.strokeRect(b.x - 8, b.y - 8, b.w + 16, b.h + 16);
+        c.restore();
+      }
+      if (this.selected && selObjs.length === 1) {
+        const o = this.selected;
+        c.save();
+        // ハンドルは、オブジェクトの回転に合わせて中心まわりに回して描く
+        const rot = o.rot || 0;
+        if (rot) {
+          const ctr = objCenter(o);
+          c.translate(ctr.x, ctr.y); c.rotate(rot * Math.PI / 180); c.translate(-ctr.x, -ctr.y);
+        }
         if (o.type !== 'edge' && o.type !== 'line') { // 右下リサイズハンドル（全型共通）
           const hp = this.resizeHandlePos(o);
           c.setLineDash([]); c.fillStyle = '#1a73e8';
@@ -1313,6 +1434,17 @@
         }
         c.restore();
       }
+      if (this.band) {
+        // 範囲選択中のラバーバンド矩形
+        c.save();
+        c.strokeStyle = '#1a73e8'; c.fillStyle = 'rgba(26,115,232,0.12)';
+        c.setLineDash([4, 3]); c.lineWidth = 1.5;
+        c.fillRect(this.band.x, this.band.y, this.band.w, this.band.h);
+        c.strokeRect(this.band.x, this.band.y, this.band.w, this.band.h);
+        c.restore();
+      }
+      // ツールバーの削除ボタンの有効・無効を選択状態に追随させる
+      if (this.barDelBtn) this.barDelBtn.disabled = selObjs.length === 0;
     }
     strokeSetup(c, o) {
       c.strokeStyle = o.color; c.fillStyle = o.color;
