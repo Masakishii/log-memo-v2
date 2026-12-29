@@ -93,6 +93,56 @@
     if (Math.hypot(tip.x - o.x, tip.y - o.y) < 4) return { x: o.x + 18, y: o.y + 26 };
     return tip;
   }
+  // 吹き出しの形（lib/drawing.mjs の BALLOON_SHAPES と id・並び順を一致させること）
+  const BALLOON_SHAPES = [['round', '角丸'], ['oval', '楕円'], ['moko', 'もこもこ'], ['giza', 'ギザギザ']];
+  const BALLOON_SHAPE_IDS = BALLOON_SHAPES.map(([id]) => id);
+  // 吹き出しの輪郭（lib/drawing.mjs の balloonOutline と同じ計算）
+  function balloonOutline(shape, box) {
+    const { x, y, w, h } = box;
+    const s = BALLOON_SHAPE_IDS.includes(shape) ? shape : 'round';
+    const cx = x + w / 2, cy = y + h / 2, rx = w / 2, ry = h / 2;
+    if (s === 'oval') return { kind: 'ellipse', cx, cy, rx, ry };
+    if (s === 'giza') {
+      const points = [];
+      for (let i = 0; i < 14 * 2; i++) {
+        const a = -Math.PI / 2 + (i / (14 * 2)) * Math.PI * 2;
+        const f = i % 2 === 0 ? 1.18 : 0.88;
+        points.push({ x: cx + rx * f * Math.cos(a), y: cy + ry * f * Math.sin(a) });
+      }
+      return { kind: 'polygon', points };
+    }
+    if (s === 'moko') {
+      const STEPS = 720;
+      const pts = [];
+      for (let i = 0; i <= STEPS; i++) {
+        const a = -Math.PI / 2 + (i / STEPS) * Math.PI * 2;
+        pts.push({ x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) });
+      }
+      const cum = [0];
+      for (let i = 1; i <= STEPS; i++) {
+        cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+      }
+      const total = cum[STEPS];
+      const n = Math.max(6, Math.round(total / 26));
+      const bounds = [];
+      let j = 0;
+      for (let k = 0; k < n; k++) {
+        const t = (total * k) / n;
+        while (j < STEPS && cum[j] < t) j++;
+        bounds.push(pts[j]);
+      }
+      const arcs = [];
+      for (let i = 0; i < n; i++) {
+        const p0 = bounds[i], p1 = bounds[(i + 1) % n];
+        const acx = (p0.x + p1.x) / 2, acy = (p0.y + p1.y) / 2;
+        const r = Math.hypot(p1.x - p0.x, p1.y - p0.y) / 2;
+        const a0 = Math.atan2(p0.y - acy, p0.x - acx);
+        arcs.push({ cx: acx, cy: acy, r, a0, a1: a0 + Math.PI });
+      }
+      return { kind: 'arcs', arcs };
+    }
+    return { kind: 'roundRect', x, y, w, h, r: Math.min(10, w / 2, h / 2) };
+  }
   // 塗り色の解決: 'transparent' は塗りなし、未指定は def
   function fillFor(o, def) {
     if (o.fill === 'transparent') return null;
@@ -225,7 +275,7 @@
       this.tool = 'select';
       this.selected = null;
       this.pendingNode = null;
-      this.style = { color: '#e60012', width: 'thin', lineStyle: 'solid', startStyle: 'none', endStyle: 'arrow', pattern: 'diag-up', stamp: 'ok', fill: 'transparent', textColor: '#111111' };
+      this.style = { color: '#e60012', width: 'thin', lineStyle: 'solid', startStyle: 'none', endStyle: 'arrow', pattern: 'diag-up', balloonShape: 'round', stamp: 'ok', fill: 'transparent', textColor: '#111111' };
       this.buildDom(container);
       this.bind();
       this.draw();
@@ -284,6 +334,7 @@
         <label>始点 <select class="st-start">${ARROWS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
         <label>終点 <select class="st-end">${ARROWS.map(([v, l]) => `<option value="${v}"${v === 'arrow' ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>ハッチ <select class="st-pattern">${HATCHES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
+        <label>吹き出し <select class="st-bshape">${BALLOON_SHAPES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
         <label>塗り <select class="st-fillmode"><option value="transparent">透明（塗りなし）</option><option value="color">色で塗る</option></select> <input type="color" class="st-fill" value="#fff2b2"></label>
         <label>文字色 <input type="color" class="st-textcolor" value="#111111"></label>
         <label>文字 <input type="text" class="st-text" placeholder="テキスト/ラベル" style="width:160px"></label>
@@ -291,7 +342,7 @@
         <button type="button" class="toolbtn st-del">選択を削除</button>`;
       container.appendChild(styleRow);
       this.el = {};
-      for (const k of ['color', 'width', 'line', 'start', 'end', 'pattern', 'text', 'tpl', 'fillmode', 'fill', 'textcolor']) {
+      for (const k of ['color', 'width', 'line', 'start', 'end', 'pattern', 'bshape', 'text', 'tpl', 'fillmode', 'fill', 'textcolor']) {
         this.el[k] = styleRow.querySelector('.st-' + k);
       }
       const onFill = () => {
@@ -314,6 +365,7 @@
       this.el.start.onchange = () => { this.style.startStyle = this.el.start.value; this.applyStyle(); };
       this.el.end.onchange = () => { this.style.endStyle = this.el.end.value; this.applyStyle(); };
       this.el.pattern.onchange = () => { this.style.pattern = this.el.pattern.value; this.applyStyle(); };
+      this.el.bshape.onchange = () => { this.style.balloonShape = this.el.bshape.value; this.applyStyle(); };
       this.buildStampPicker(toolPanel);
       styleRow.querySelector('.st-del').onclick = () => {
         if (this.selected) { this.objects = this.objects.filter((o) => o.id !== this.selected.id); this.selected = null; this.draw(); this.refreshTablePanel(); }
@@ -473,6 +525,7 @@
       Object.assign(this.selected, {
         color: this.style.color, width: this.style.width, lineStyle: this.style.lineStyle,
         startStyle: this.style.startStyle, endStyle: this.style.endStyle, pattern: this.style.pattern,
+        shape: this.style.balloonShape,
         fill: this.style.fill, textColor: this.style.textColor,
       });
       this.draw();
@@ -492,7 +545,7 @@
     baseObj(type, p) {
       return { id: nid(), type, x: p.x, y: p.y, x2: p.x, y2: p.y, color: this.style.color, width: this.style.width,
         lineStyle: this.style.lineStyle, startStyle: this.style.startStyle, endStyle: this.style.endStyle,
-        pattern: this.style.pattern, text: this.el.text.value || '', rotation: 0,
+        pattern: this.style.pattern, shape: this.style.balloonShape, text: this.el.text.value || '', rotation: 0,
         fill: this.style.fill, textColor: this.style.textColor };
     }
     isBox(o) { return o.type === 'node' || o.type === 'table' || o.type === 'rect' || o.type === 'ellipse'; }
@@ -533,6 +586,7 @@
       if (o.startStyle) this.el.start.value = o.startStyle;
       if (o.endStyle) this.el.end.value = o.endStyle;
       if (o.pattern) this.el.pattern.value = o.pattern;
+      if (o.shape) { this.style.balloonShape = o.shape; this.el.bshape.value = o.shape; }
       if (o.stamp) this.style.stamp = o.stamp;
       if (o.fill === 'transparent' || o.fill) {
         this.style.fill = o.fill;
@@ -781,8 +835,24 @@
           c.moveTo(base[0].x, base[0].y); c.lineTo(tip.x, tip.y); c.lineTo(base[1].x, base[1].y); c.closePath();
           if (bf) { c.fillStyle = bf; c.fill(); }
           c.stroke();
-          // 箱: 左端=o.x、下端=o.y（従来どおり）。サイズはレイアウトから決める
-          c.beginPath(); c.roundRect(box.x, box.y, box.w, box.h, 10);
+          // 本体: 形（shape）で輪郭を変える。箱の矩形（左端=o.x、下端=o.y、サイズはレイアウト）が基準
+          const outline = balloonOutline(o.shape, box);
+          c.beginPath();
+          if (outline.kind === 'ellipse') {
+            c.ellipse(outline.cx, outline.cy, outline.rx, outline.ry, 0, 0, Math.PI * 2);
+          } else if (outline.kind === 'arcs') {
+            // もこもこ: 半円弧をつないで閉じたパスにする（塗りつぶし可）
+            const a0 = outline.arcs[0];
+            c.moveTo(a0.cx + a0.r * Math.cos(a0.a0), a0.cy + a0.r * Math.sin(a0.a0));
+            for (const a of outline.arcs) c.arc(a.cx, a.cy, a.r, a.a0, a.a1, false);
+            c.closePath();
+          } else if (outline.kind === 'polygon') {
+            // ギザギザ: 外内交互の点列ポリゴン（塗りつぶし可）
+            outline.points.forEach((p, i) => { if (i === 0) c.moveTo(p.x, p.y); else c.lineTo(p.x, p.y); });
+            c.closePath();
+          } else {
+            c.roundRect(box.x, box.y, box.w, box.h, 10);
+          }
           if (bf) { c.fillStyle = bf; c.fill(); }
           c.stroke();
           // 文字: 複数行を左寄せで1行ずつ描く
