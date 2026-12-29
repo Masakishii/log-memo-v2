@@ -8,7 +8,7 @@
   };
   const TPL_NAMES = { '': '表', inspection: '点検チェック', quantity: '数量表', ky: 'KY記録' };
   // 雲マークの円弧列（lib/drawing.mjs の cloudArcs と同じ計算。辺を等分し半円弧でつなぐ）
-  function cloudArcs(x, y, w, h, arcLen = 30) {
+  function cloudArcs(x, y, w, h, arcLen = 22) { // 弧の直径22は豆図 cloudPath の step に合わせた
     const W = Math.abs(w), H = Math.abs(h);
     const x0 = Math.min(x, x + w), y0 = Math.min(y, y + h);
     if (!W || !H) return [];
@@ -123,7 +123,7 @@
         cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
       }
       const total = cum[STEPS];
-      const n = Math.max(6, Math.round(total / 26));
+      const n = Math.max(6, Math.round(total / 22));
       const bounds = [];
       let j = 0;
       for (let k = 0; k < n; k++) {
@@ -141,7 +141,7 @@
       }
       return { kind: 'arcs', arcs };
     }
-    return { kind: 'roundRect', x, y, w, h, r: Math.min(10, w / 2, h / 2) };
+    return { kind: 'roundRect', x, y, w, h, r: Math.min(8, w / 2, h / 2) }; // 角丸8は豆図ノードに合わせた
   }
   // 塗り色の解決: 'transparent' は塗りなし、未指定は def
   function fillFor(o, def) {
@@ -203,7 +203,7 @@
   // ハッチ模様（矩形内側のみ。枠線は呼び出し側で描く）
   function drawHatchPattern(c, o, x, y, w, h) {
     c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip();
-    c.strokeStyle = o.color; c.fillStyle = o.color; c.lineWidth = 2; c.setLineDash([]);
+    c.strokeStyle = o.color; c.fillStyle = o.color; c.lineWidth = 1.4; c.setLineDash([]); // パターン線幅1.4は豆図ハッチに合わせた
     const line = (x1, y1, x2, y2) => { c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke(); };
     const diagUp = (step, dash, pair) => {
       c.save(); if (dash) c.setLineDash(dash);
@@ -224,10 +224,10 @@
     switch (o.pattern) {
       case 'diag-down': diagDown(14); break;
       case 'cross': diagUp(14); diagDown(14); break;
-      case 'grid': hLines(16); vLines(16); break;
+      case 'grid': hLines(14); vLines(14); break;
       case 'horizontal': hLines(14); break;
       case 'vertical': vLines(14); break;
-      case 'dots': dots(14, 2.5); break;
+      case 'dots': dots(14, 1.8); break; // 間隔14・点半径1.8は豆図ハッチに合わせた
       case 'dots-large': dots(20, 4.5); break;
       case 'dots-dense': dots(9, 1.8); break;
       case 'wave':
@@ -751,8 +751,12 @@
     }
     strokeSetup(c, o) {
       c.strokeStyle = o.color; c.fillStyle = o.color;
-      c.lineWidth = o.width === 'medium' ? 5 : 2.5;
-      c.setLineDash(LINE_DASH[o.lineStyle] || []);
+      // 線幅は豆図の既定 3.5（medium はその2倍）。寸法線などは lineWidthPx で個別指定できる
+      c.lineWidth = typeof o.lineWidthPx === 'number' ? o.lineWidthPx : (o.width === 'medium' ? 7 : 3.5);
+      // 破線・点線は豆図方式で線幅に比例させる（dashed: 3.4w/2.2w、dotted: 0.1/2.4w）
+      if (o.lineStyle === 'dashed') c.setLineDash([c.lineWidth * 3.4, c.lineWidth * 2.2]);
+      else if (o.lineStyle === 'dotted') c.setLineDash([0.1, c.lineWidth * 2.4]);
+      else c.setLineDash(LINE_DASH[o.lineStyle] || []);
       // 点線系は丸キャップで点らしく描く
       c.lineCap = (o.lineStyle === 'dotted' || o.lineStyle === 'dot-fine') ? 'round' : 'butt';
     }
@@ -785,7 +789,10 @@
         case 'reverse': c.beginPath(); c.moveTo(-17, 0); c.lineTo(0, -7); c.lineTo(0, 7); c.closePath(); c.fill(); break;
         case 'double': tri(13, 5.5, true); c.save(); c.translate(-12, 0); tri(13, 5.5, true); c.restore(); break;
         case 'diamond': dia(true); break;
-        default: tri(17, 7, true); // 'arrow'
+        default: { // 'arrow': 豆図マーカー方式（長さ = 線幅×6.5、半幅 = 長さ/2 の塗り三角）
+          const al = c.lineWidth * 6.5;
+          tri(al, al / 2, true);
+        }
       }
       c.restore();
     }
@@ -814,11 +821,48 @@
         }
         case 'arrow': case 'line': this.lineWithEnds(c, o); break;
         case 'leader': {
-          this.lineWithEnds(c, o);
-          this.drawText(c, o.text, Math.max(o.x, o.x2) + 8, Math.min(o.y, o.y2), 18, o.textColor || '#111');
+          // 豆図方式: 先端 (x,y) → 肘 (x2,y2) → 水平の棚。先端に矢印、文字は肘の上に置く
+          this.strokeSetup(c, o);
+          const fs = o.size || 17; // 文字既定17は豆図引出線に合わせた
+          c.font = `${fs}px sans-serif`;
+          const dir = o.x2 >= o.x ? 1 : -1;
+          const shelf = Math.max(70, c.measureText(o.text || '確認箇所').width + 16);
+          const sx = o.x2 + dir * shelf;
+          c.beginPath(); c.moveTo(o.x, o.y); c.lineTo(o.x2, o.y2); c.lineTo(sx, o.y2); c.stroke();
+          this.endMark(c, o.x, o.y, Math.atan2(o.y - o.y2, o.x - o.x2), o.startStyle === 'none' ? 'arrow' : o.startStyle, o);
+          c.setLineDash([]);
+          if (o.text) {
+            c.fillStyle = o.textColor || '#111';
+            c.textAlign = dir > 0 ? 'left' : 'right';
+            c.fillText(o.text, o.x2 + dir * 6, o.y2 - 6);
+            c.textAlign = 'left';
+          }
           break;
         }
-        case 'range': case 'dimension': {
+        case 'dimension': {
+          // 豆図方式: 線幅2.5、両端に矢印、端点に補助線（線に垂直な±14の短線）、
+          // 文字は15px太字・白抜きラベル（高さ21）を中点の上に置く
+          const d = { ...o, lineWidthPx: 2.5, startStyle: o.startStyle === 'none' ? 'arrow' : o.startStyle, endStyle: o.endStyle === 'none' ? 'arrow' : o.endStyle };
+          this.strokeSetup(c, d);
+          const ang = Math.atan2(o.y2 - o.y, o.x2 - o.x);
+          const nx = -Math.sin(ang) * 14, ny = Math.cos(ang) * 14;
+          c.beginPath();
+          c.moveTo(o.x - nx, o.y - ny); c.lineTo(o.x + nx, o.y + ny);
+          c.moveTo(o.x2 - nx, o.y2 - ny); c.lineTo(o.x2 + nx, o.y2 + ny);
+          c.stroke();
+          this.lineWithEnds(c, d);
+          if (o.text) {
+            const mx = (o.x + o.x2) / 2, my = (o.y + o.y2) / 2;
+            c.font = 'bold 15px sans-serif';
+            const tw = Math.max(40, [...o.text].length * 11 + 16);
+            c.fillStyle = '#ffffff'; c.fillRect(mx - tw / 2, my - 25, tw, 21);
+            c.fillStyle = o.textColor || '#111'; c.textAlign = 'center';
+            c.fillText(o.text, mx, my - 9);
+            c.textAlign = 'left';
+          }
+          break;
+        }
+        case 'range': {
           this.lineWithEnds(c, { ...o, startStyle: o.startStyle === 'none' ? 'slash' : o.startStyle, endStyle: o.endStyle === 'none' ? 'slash' : o.endStyle });
           this.drawText(c, o.text, (o.x + o.x2) / 2, Math.min(o.y, o.y2) - 8, 18, o.textColor || '#111');
           break;
@@ -851,7 +895,7 @@
             outline.points.forEach((p, i) => { if (i === 0) c.moveTo(p.x, p.y); else c.lineTo(p.x, p.y); });
             c.closePath();
           } else {
-            c.roundRect(box.x, box.y, box.w, box.h, 10);
+            c.roundRect(box.x, box.y, box.w, box.h, outline.r);
           }
           if (bf) { c.fillStyle = bf; c.fill(); }
           c.stroke();
@@ -866,7 +910,7 @@
           // CAD風リビジョンクラウド: 辺を等分し、各区間を半円弧でつないで外側に膨らませる
           this.strokeSetup(c, o);
           const x = Math.min(o.x, o.x2), y = Math.min(o.y, o.y2), w = Math.abs(o.x2 - o.x), h = Math.abs(o.y2 - o.y);
-          const arcs = cloudArcs(x, y, w, h, 30);
+          const arcs = cloudArcs(x, y, w, h, 22);
           if (arcs.length) {
             c.beginPath();
             c.moveTo(arcs[0].cx + arcs[0].r * Math.cos(arcs[0].a0), arcs[0].cy + arcs[0].r * Math.sin(arcs[0].a0));
@@ -895,7 +939,7 @@
         case 'hatch': {
           const x = Math.min(o.x, o.x2), y = Math.min(o.y, o.y2), w = Math.abs(o.x2 - o.x), h = Math.abs(o.y2 - o.y);
           drawHatchPattern(c, o, x, y, w, h);
-          this.strokeSetup(c, o); c.strokeRect(x, y, w, h);
+          this.strokeSetup(c, o); c.lineWidth = 2; c.strokeRect(x, y, w, h); // 枠の線幅2は豆図ハッチ既定に合わせた
           break;
         }
         case 'text': c.font = `${o.size || 20}px sans-serif`; c.fillStyle = o.textColor || o.color; c.fillText(o.text || 'テキスト', o.x, o.y); break;
@@ -919,11 +963,12 @@
           c.beginPath();
           if (o.kind === 'circle') c.ellipse(o.x + o.w / 2, o.y + o.h / 2, o.w / 2, o.h / 2, 0, 0, Math.PI * 2);
           else if (o.kind === 'diamond') { c.moveTo(o.x + o.w / 2, o.y); c.lineTo(o.x + o.w, o.y + o.h / 2); c.lineTo(o.x + o.w / 2, o.y + o.h); c.lineTo(o.x, o.y + o.h / 2); c.closePath(); }
-          else c.rect(o.x, o.y, o.w, o.h);
+          else c.roundRect(o.x, o.y, o.w, o.h, Math.min(8, o.w / 2, o.h / 2)); // 角丸8は豆図ノード（process）に合わせた
           if (nf) { c.fillStyle = nf; c.fill(); }
           c.stroke();
-          c.fillStyle = o.textColor || '#111'; c.font = '16px sans-serif'; c.textAlign = 'center';
-          c.fillText(o.text || '', o.x + o.w / 2, o.y + o.h / 2 + 5); c.textAlign = 'left';
+          const nfs = o.size || 19; // 文字既定19は豆図ノードに合わせた
+          c.fillStyle = o.textColor || '#111'; c.font = `${nfs}px sans-serif`; c.textAlign = 'center';
+          c.fillText(o.text || '', o.x + o.w / 2, o.y + o.h / 2 + nfs * 0.35); c.textAlign = 'left';
           break;
         }
         case 'edge': {
@@ -941,20 +986,37 @@
           break;
         }
         case 'table': {
+          // 豆図方式: 文字14px、罫線1.4、セル文字は中央寄せ・列幅-10で折り返し、行間は文字×1.25、見出し行は太字
           const rows = o.cells || [['']]; const cols = Math.max(...rows.map((r) => r.length));
           const widths = (Array.isArray(o.colWidths) && o.colWidths.length === cols)
             ? o.colWidths : rows[0].map(() => o.w / cols);
           const ch = o.h / rows.length;
+          const tfs = 14, tlh = tfs * 1.25;
           c.fillStyle = '#fff'; c.fillRect(o.x, o.y, o.w, o.h);
-          c.strokeStyle = '#333'; c.lineWidth = 1.5; c.setLineDash([]);
+          c.strokeStyle = '#333'; c.lineWidth = 1.4; c.setLineDash([]);
           rows.forEach((row, ri) => {
             let cx = o.x;
             row.forEach((cell, ci) => {
               const cw = widths[ci];
-              if (o.header && ri === 0) { c.fillStyle = '#eef3ff'; c.fillRect(cx, o.y + ri * ch, cw, ch); }
+              if (o.header && ri === 0) { c.fillStyle = '#e2e8f0'; c.fillRect(cx, o.y + ri * ch, cw, ch); }
               c.strokeRect(cx, o.y + ri * ch, cw, ch);
-              c.fillStyle = o.textColor || '#111'; c.font = (o.header && ri === 0 ? 'bold ' : '') + '13px sans-serif';
-              c.fillText(String(cell).slice(0, 12), cx + 4, o.y + ri * ch + ch / 2 + 4);
+              c.font = (o.header && ri === 0 ? 'bold ' : '') + `${tfs}px sans-serif`;
+              // セル内折り返し（豆図 wrapText と同じく列幅-10 を上限に1文字ずつ測る）
+              const maxW = Math.max(10, cw - 10);
+              const lines = [];
+              let cur = '';
+              for (const chr of String(cell)) {
+                if (cur && c.measureText(cur + chr).width > maxW) { lines.push(cur); cur = chr; }
+                else cur += chr;
+              }
+              if (cur || !lines.length) lines.push(cur);
+              const maxLines = Math.max(1, Math.floor((ch - 4) / tlh));
+              const draw = lines.slice(0, maxLines);
+              c.fillStyle = o.textColor || '#111'; c.textAlign = 'center';
+              draw.forEach((ln, li) => {
+                c.fillText(ln, cx + cw / 2, o.y + ri * ch + ch / 2 + (li - (draw.length - 1) / 2) * tlh + tfs * 0.35);
+              });
+              c.textAlign = 'left';
               cx += cw;
             });
           });

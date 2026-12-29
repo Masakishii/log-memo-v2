@@ -125,7 +125,7 @@ test('吹き出し輪郭: round は角丸矩形、oval は楕円、不正な形�
   const r = balloonOutline('round', OBOX);
   assert.equal(r.kind, 'roundRect');
   assert.equal(r.x, 100); assert.equal(r.y, 100); assert.equal(r.w, 160); assert.equal(r.h, 80);
-  assert.equal(r.r, 10);
+  assert.equal(r.r, 8, '角丸半径は豆図ノードの 8 に合わせた');
   const o = balloonOutline('oval', OBOX);
   assert.equal(o.kind, 'ellipse');
   assert.equal(o.cx, 180); assert.equal(o.cy, 140); assert.equal(o.rx, 80); assert.equal(o.ry, 40);
