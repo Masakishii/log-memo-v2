@@ -106,6 +106,38 @@
     return s !== 'think' && s !== 'heart' && s !== 'wave' && s !== 'burst' && s !== 'drop' && s !== 'twin'
       && s !== 'bolt' && s !== 'star' && s !== 'sun' && s !== 'arrow' && s !== 'heartbig' && s !== 'curvetail';
   }
+  // しっぽの種類（lib/drawing.mjs の BALLOON_TAILS / balloonTailKind と同じ。
+  // curve=カーブ一体型（既定）、triangle=従来の三角、dots=小丸チェーン、none=なし）
+  const BALLOON_TAILS = ['curve', 'triangle', 'dots', 'none'];
+  function balloonTailKind(tail) {
+    return BALLOON_TAILS.includes(tail) ? tail : 'curve';
+  }
+  // カーブ一体型しっぽのパス計算（lib/drawing.mjs の balloonTailCurve と同じ計算）
+  function balloonTailCurve(box, tip) {
+    const { x, y, w, h } = box;
+    const t = tip && Number.isFinite(tip.x) && Number.isFinite(tip.y)
+      ? { x: tip.x, y: tip.y }
+      : { x: x + w / 2, y: y + h + 44 };
+    const base = balloonTailBase(box, t);
+    const bc = { x: (base[0].x + base[1].x) / 2, y: (base[0].y + base[1].y) / 2 };
+    const dx = t.x - bc.x, dy = t.y - bc.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const dir = { x: dx / len, y: dy / len };
+    const fwd = len * 0.15;
+    const lat = 0.45;
+    const ctrl = (b) => ({
+      x: bc.x + (b.x - bc.x) * lat + dir.x * fwd,
+      y: bc.y + (b.y - bc.y) * lat + dir.y * fwd,
+    });
+    return { base, ctrl1: ctrl(base[0]), ctrl2: ctrl(base[1]), tip: t };
+  }
+  // 先端ハンドル・先端の当たり判定が要るかどうか。
+  // think（小丸チェーン）と curvetail（専用曲線）は常に対象。しっぽ対応形は
+  // 種別が none のときだけ対象外（dots はチェーンの向きを変えるため対象）
+  function balloonTipActive(o) {
+    if (o.shape === 'think' || o.shape === 'curvetail') return true;
+    return balloonHasTail(o.shape) && balloonTailKind(o.tail) !== 'none';
+  }
   // 吹き出しの箱（左端=o.x、下端=o.y。サイズはレイアウトから決まり上に伸びる）とレイアウト。
   // o.w があれば箱幅はその値になり、文字はその幅で折り返される
   function balloonBox(o) {
@@ -623,7 +655,7 @@
       this.tool = 'select';
       this.selected = null;
       this.pendingNode = null;
-      this.style = { color: '#e60012', width: 'thin', lineStyle: 'solid', startStyle: 'none', endStyle: 'arrow', pattern: 'diag-up', balloonShape: 'round', stamp: 'ok', fill: 'transparent', textColor: '#111111' };
+      this.style = { color: '#e60012', width: 'thin', lineStyle: 'solid', startStyle: 'none', endStyle: 'arrow', pattern: 'diag-up', balloonShape: 'round', balloonTail: 'curve', stamp: 'ok', fill: 'transparent', textColor: '#111111' };
       this.recentTools = this.loadRecentTools();
       this.buildDom(container);
       this.bindOutsideClose();
@@ -746,6 +778,7 @@
         <label>終点 <select class="st-end">${ARROWS.map(([v, l]) => `<option value="${v}"${v === 'arrow' ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>ハッチ <select class="st-pattern">${HATCHES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
         <label>吹き出し <select class="st-bshape">${BALLOON_SHAPE_GROUPS.map(([g, ids]) => `<optgroup label="${g}">${ids.map((id) => `<option value="${id}">${BALLOON_SHAPE_LABEL[id]}</option>`).join('')}</optgroup>`).join('')}</select></label>
+        <label>しっぽ <select class="st-btail"><option value="curve">カーブ</option><option value="triangle">三角</option><option value="dots">丸チェーン</option><option value="none">なし</option></select></label>
         <label>塗り <select class="st-fillmode"><option value="transparent">透明（塗りなし）</option><option value="color">色で塗る</option></select> <input type="color" class="st-fill" value="#fff2b2"></label>
         <label>文字色 <input type="color" class="st-textcolor" value="#111111"></label>
         <label>文字 <input type="text" class="st-text" placeholder="テキスト/ラベル" style="width:160px"></label>
@@ -757,7 +790,7 @@
         <button type="button" class="toolbtn st-del">選択を削除</button>`;
       wrap.appendChild(styleRow);
       this.el = {};
-      for (const k of ['color', 'width', 'line', 'start', 'end', 'pattern', 'bshape', 'text', 'tpl', 'fillmode', 'fill', 'textcolor']) {
+      for (const k of ['color', 'width', 'line', 'start', 'end', 'pattern', 'bshape', 'btail', 'text', 'tpl', 'fillmode', 'fill', 'textcolor']) {
         this.el[k] = styleRow.querySelector('.st-' + k);
       }
       const onFill = () => {
@@ -781,6 +814,7 @@
       this.el.end.onchange = () => { this.style.endStyle = this.el.end.value; this.applyStyle(); };
       this.el.pattern.onchange = () => { this.style.pattern = this.el.pattern.value; this.applyStyle(); };
       this.el.bshape.onchange = () => { this.style.balloonShape = this.el.bshape.value; this.applyStyle(); };
+      this.el.btail.onchange = () => { this.style.balloonTail = this.el.btail.value; this.applyStyle(); };
       this.buildStampPicker(toolPanel);
       styleRow.querySelector('.st-rot-l').onclick = () => this.rotateSelected(-15);
       styleRow.querySelector('.st-rot-r').onclick = () => this.rotateSelected(15);
@@ -940,7 +974,7 @@
       Object.assign(this.selected, {
         color: this.style.color, width: this.style.width, lineStyle: this.style.lineStyle,
         startStyle: this.style.startStyle, endStyle: this.style.endStyle, pattern: this.style.pattern,
-        shape: this.style.balloonShape,
+        shape: this.style.balloonShape, tail: this.style.balloonTail,
         fill: this.style.fill, textColor: this.style.textColor,
       });
       this.draw();
@@ -960,7 +994,7 @@
     baseObj(type, p) {
       return { id: nid(), type, x: p.x, y: p.y, x2: p.x, y2: p.y, color: this.style.color, width: this.style.width,
         lineStyle: this.style.lineStyle, startStyle: this.style.startStyle, endStyle: this.style.endStyle,
-        pattern: this.style.pattern, shape: this.style.balloonShape, text: this.el.text.value || '', rotation: 0, rot: 0,
+        pattern: this.style.pattern, shape: this.style.balloonShape, tail: this.style.balloonTail, text: this.el.text.value || '', rotation: 0, rot: 0,
         fill: this.style.fill, textColor: this.style.textColor };
     }
     isBox(o) { return o.type === 'node' || o.type === 'table' || o.type === 'rect' || o.type === 'ellipse'; }
@@ -988,7 +1022,7 @@
         // 吹き出し: 箱の矩形内、またはしっぽの先端付近で当てる（しっぽの無い形は箱のみ）
         const { box } = balloonBox(o);
         if (p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h) return true;
-        if (balloonHasTail(o.shape) || o.shape === 'think' || o.shape === 'curvetail') {
+        if (balloonTipActive(o)) {
           const tip = balloonTip(o);
           if (Math.hypot(p.x - tip.x, p.y - tip.y) <= 16) return true;
         }
@@ -1018,6 +1052,7 @@
       if (o.endStyle) this.el.end.value = o.endStyle;
       if (o.pattern) this.el.pattern.value = o.pattern;
       if (o.shape) { this.style.balloonShape = o.shape; this.el.bshape.value = o.shape; }
+      if (o.tail) { this.style.balloonTail = balloonTailKind(o.tail); this.el.btail.value = this.style.balloonTail; }
       if (o.stamp) this.style.stamp = o.stamp;
       if (o.fill === 'transparent' || o.fill) {
         this.style.fill = o.fill;
@@ -1083,7 +1118,7 @@
           if (sel) {
             const lp = this.toLocal(sel, p);
             // 吹き出し（選択中）のしっぽ先端をつかんだら、先端だけを動かす
-            if (sel.type === 'balloon' && (balloonHasTail(sel.shape) || sel.shape === 'think' || sel.shape === 'curvetail')) {
+            if (sel.type === 'balloon' && balloonTipActive(sel)) {
               const tip = balloonTip(sel);
               if (Math.hypot(lp.x - tip.x, lp.y - tip.y) <= 14) { drag = { tip: true, o: sel }; return; }
             }
@@ -1271,7 +1306,7 @@
           c.setLineDash([]); c.fillStyle = '#ffffff'; c.strokeStyle = '#1a73e8'; c.lineWidth = 2;
           for (const [hx, hy] of [[o.x, o.y], [o.x2, o.y2]]) { c.fillRect(hx - 6, hy - 6, 12, 12); c.strokeRect(hx - 6, hy - 6, 12, 12); }
         }
-        if (o.type === 'balloon' && (balloonHasTail(o.shape) || o.shape === 'think' || o.shape === 'curvetail')) { // 吹き出しのしっぽ先端ハンドル（ドラッグで先端だけ動く。think は小丸チェーンの向き）
+        if (o.type === 'balloon' && balloonTipActive(o)) { // 吹き出しのしっぽ先端ハンドル（ドラッグで先端だけ動く。think は小丸チェーンの向き、none では出ない）
           const tip = balloonTip(o);
           c.setLineDash([]); c.fillStyle = '#ffffff'; c.strokeStyle = '#e60012'; c.lineWidth = 2;
           c.beginPath(); c.arc(tip.x, tip.y, 7, 0, Math.PI * 2); c.fill(); c.stroke();
@@ -1412,19 +1447,47 @@
           const shape = BALLOON_SHAPE_IDS.includes(o.shape) ? o.shape : 'round';
           const tip = balloonTip(o);
           const outline = balloonOutline(shape, box, tip);
-          // しっぽ（箱より先に描き、付け根の線を箱で隠す）。塗りは箱と同じ、輪郭は箱の線色。
-          // think は三角の代わりに小丸チェーン、しっぽなしの形と curvetail（曲線しっぽ）はここでは描かない
-          if (balloonHasTail(shape)) {
-            const base = balloonTailBase(box, tip);
-            c.beginPath();
-            c.moveTo(base[0].x, base[0].y); c.lineTo(tip.x, tip.y); c.lineTo(base[1].x, base[1].y); c.closePath();
-            if (bf) { c.fillStyle = bf; c.fill(); }
-            c.stroke();
-          } else if (shape === 'think' && outline.chain) {
-            for (const cc of outline.chain) {
+          const tailKind = balloonTailKind(o.tail);
+          const hasTailShape = balloonHasTail(shape);
+          // tip が箱の中にあるか（balloonTailBase の inside 判定と同じ）
+          const tipInside = tip.x > box.x && tip.x < box.x + box.w && tip.y > box.y && tip.y < box.y + box.h;
+          // カーブ一体型のしっぽ（tip が箱の外にあるとき）は、箱を描いた後に重ねて
+          // 一体化させる。それ以外のしっぽは従来どおり箱より先に描く
+          const curveTail = hasTailShape && tailKind === 'curve' ? balloonTailCurve(box, tip) : null;
+          const curveAfter = !!(curveTail && !tipInside);
+          const drawChain = (chain) => {
+            for (const cc of chain) {
               c.beginPath(); c.arc(cc.cx, cc.cy, cc.r, 0, Math.PI * 2);
               if (bf) { c.fillStyle = bf; c.fill(); }
               c.stroke();
+            }
+          };
+          const drawCurvePath = (tc, closeBase) => {
+            c.beginPath();
+            c.moveTo(tc.base[0].x, tc.base[0].y);
+            c.quadraticCurveTo(tc.ctrl1.x, tc.ctrl1.y, tc.tip.x, tc.tip.y);
+            c.quadraticCurveTo(tc.ctrl2.x, tc.ctrl2.y, tc.base[1].x, tc.base[1].y);
+            if (closeBase) c.closePath();
+          };
+          // しっぽ（箱より先に描く分）。塗りは箱と同じ、輪郭は箱の線色。
+          // think は小丸チェーン、しっぽなしの形と curvetail（曲線しっぽ）はここでは描かない
+          if (!curveAfter) {
+            if (hasTailShape && tailKind === 'triangle') {
+              const base = balloonTailBase(box, tip);
+              c.beginPath();
+              c.moveTo(base[0].x, base[0].y); c.lineTo(tip.x, tip.y); c.lineTo(base[1].x, base[1].y); c.closePath();
+              if (bf) { c.fillStyle = bf; c.fill(); }
+              c.stroke();
+            } else if (curveTail) {
+              // カーブ型で tip が箱の中: 箱より先に描き、箱の塗りで隠す（従来の三角と同じ扱い）
+              drawCurvePath(curveTail, true);
+              if (bf) { c.fillStyle = bf; c.fill(); }
+              c.stroke();
+            } else if (hasTailShape && tailKind === 'dots') {
+              // 丸チェーン: think と同じ小丸の連なりを、しっぽ対応の全形で使う
+              drawChain(thinkChain(box, tip));
+            } else if (shape === 'think' && outline.chain) {
+              drawChain(outline.chain);
             }
           }
           // 本体: 形（shape）で輪郭を変える。箱の矩形（左端=o.x、下端=o.y、サイズはレイアウト）が基準
@@ -1478,6 +1541,31 @@
             c.beginPath();
             c.roundRect(outline.x + outline.inset, outline.y + outline.inset,
               outline.w - outline.inset * 2, outline.h - outline.inset * 2, Math.max(0, outline.r - 2));
+            c.stroke();
+          }
+          if (curveAfter) {
+            // カーブ一体型しっぽ: 箱の輪郭を描いた後に重ね、箱と1つの形に見せる。
+            // 塗りは付け根を箱の内側へ線幅+2px 食い込ませて、箱の辺の線のうち
+            // 付け根区間を塗りで消してから、枠線は曲線だけを描く（付け根を
+            // またぐ線は引かない）。付け根に境目の線が残らず、水滴が伸びた
+            // ような一体型の輪郭になる。塗りなし（transparent）のときは
+            // 曲線の枠線だけを重ねる
+            const tc = curveTail;
+            const bcx = (tc.base[0].x + tc.base[1].x) / 2, bcy = (tc.base[0].y + tc.base[1].y) / 2;
+            let dx = tc.tip.x - bcx, dy = tc.tip.y - bcy;
+            const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
+            const ext = c.lineWidth + 2;
+            const in0 = { x: tc.base[0].x - dx * ext, y: tc.base[0].y - dy * ext };
+            const in1 = { x: tc.base[1].x - dx * ext, y: tc.base[1].y - dy * ext };
+            if (bf) {
+              c.beginPath();
+              c.moveTo(tc.base[0].x, tc.base[0].y);
+              c.quadraticCurveTo(tc.ctrl1.x, tc.ctrl1.y, tc.tip.x, tc.tip.y);
+              c.quadraticCurveTo(tc.ctrl2.x, tc.ctrl2.y, tc.base[1].x, tc.base[1].y);
+              c.lineTo(in1.x, in1.y); c.lineTo(in0.x, in0.y); c.closePath();
+              c.fillStyle = bf; c.fill();
+            }
+            drawCurvePath(tc, false);
             c.stroke();
           }
           // 文字: 複数行を1行ずつ描く。ハートだけは中央寄せで内側の帯に置く

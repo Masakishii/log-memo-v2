@@ -117,9 +117,9 @@ before(async () => {
 });
 after(() => { if (proc) proc.kill('SIGTERM'); });
 
-test('HTTP: health版印が現行版（compact-ui）になっている', async () => {
+test('HTTP: health版印が現行版（tail）になっている', async () => {
   const h = await waitHealth();
-  assert.equal(h.version, 'log-memo-v2-compact-ui-20261229');
+  assert.equal(h.version, 'log-memo-v2-tail-20261229');
   assert.equal(h.ok, true);
 });
 

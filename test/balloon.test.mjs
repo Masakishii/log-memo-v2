@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BALLOON_SHAPES, BALLOON_TEXT_SCALE, balloonHasTail, balloonLayout, balloonOutline, balloonTailBase, balloonTextScale, normalizeObject, parseDrawing, serializeDrawing } from '../lib/drawing.mjs';
+import { BALLOON_SHAPES, BALLOON_TAILS, BALLOON_TEXT_SCALE, balloonHasTail, balloonLayout, balloonOutline, balloonTailBase, balloonTailCurve, balloonTailDots, balloonTailKind, balloonTextScale, normalizeObject, parseDrawing, serializeDrawing } from '../lib/drawing.mjs';
 
 // 1文字=10px の決め打ち measure
 const m10 = (t) => [...String(t)].length * 10;
@@ -558,4 +558,117 @@ test('editor.js: 新形14種の描画分岐（sun/curvetail/double/rect）が含
   assert.ok(src.includes('function cloverOutline'), 'クローバーの輪郭がある');
   assert.ok(src.includes('function curvetailOutline'), 'カーブしっぽの輪郭がある');
   assert.ok(src.includes("shape === 'heartbig'"), 'ハート・大も中央寄せ文字になる');
+});
+
+test('しっぽの種類: BALLOON_TAILS は4種で、未指定・不正値は curve（カーブ一体型）', () => {
+  assert.deepEqual(BALLOON_TAILS, ['curve', 'triangle', 'dots', 'none']);
+  for (const t of BALLOON_TAILS) assert.equal(balloonTailKind(t), t);
+  assert.equal(balloonTailKind(undefined), 'curve', '未指定は curve');
+  assert.equal(balloonTailKind('spiral'), 'curve', '不正値は curve');
+  assert.equal(balloonTailKind(''), 'curve');
+  // normalizeObject: balloon には tail が付き（未指定は curve）、他型には付かない
+  assert.equal(normalizeObject({ type: 'balloon' }).tail, 'curve');
+  assert.equal(normalizeObject({ type: 'balloon', tail: 'triangle' }).tail, 'triangle');
+  assert.equal(normalizeObject({ type: 'balloon', tail: 'dots' }).tail, 'dots');
+  assert.equal(normalizeObject({ type: 'balloon', tail: 'none' }).tail, 'none');
+  assert.equal(normalizeObject({ type: 'balloon', tail: '変な値' }).tail, 'curve');
+  assert.equal(normalizeObject({ type: 'text', tail: 'dots' }).tail, undefined, 'balloon 以外には tail を付けない');
+});
+
+test('しっぽの種類: JSON保存・復元で tail が保たれ、未指定は curve になる', () => {
+  const d = {
+    kind: 'mamezu', width: 900, height: 640,
+    objects: [
+      { type: 'balloon', x: 10, y: 100, x2: 60, y2: 180, text: 'a', tail: 'triangle' },
+      { type: 'balloon', x: 10, y: 200, x2: 60, y2: 280, text: 'b', tail: 'dots' },
+      { type: 'balloon', x: 10, y: 300, x2: 60, y2: 380, text: 'c', tail: 'none' },
+      { type: 'balloon', x: 10, y: 400, text: '旧データ' },
+    ],
+  };
+  const back = parseDrawing(serializeDrawing(d));
+  assert.deepEqual(back.objects.map((o) => o.tail), ['triangle', 'dots', 'none', 'curve']);
+});
+
+const quadAt = (p0, pc, p1, t) => ({
+  x: (1 - t) ** 2 * p0.x + 2 * (1 - t) * t * pc.x + t ** 2 * p1.x,
+  y: (1 - t) ** 2 * p0.y + 2 * (1 - t) * t * pc.y + t ** 2 * p1.y,
+});
+
+test('カーブしっぽ: 付け根は balloonTailBase と一致し、制御点は付け根と先端の間にある', () => {
+  const tip = { x: 160, y: 220 };
+  const tc = balloonTailCurve(BOX, tip);
+  assert.deepEqual(tc.base, balloonTailBase(BOX, tip), '付け根2点は従来と同じ決め方');
+  assert.deepEqual(tc.tip, tip);
+  const bc = { x: (tc.base[0].x + tc.base[1].x) / 2, y: (tc.base[0].y + tc.base[1].y) / 2 };
+  const len = Math.hypot(tip.x - bc.x, tip.y - bc.y);
+  for (const ctrl of [tc.ctrl1, tc.ctrl2]) {
+    const d = Math.hypot(ctrl.x - bc.x, ctrl.y - bc.y);
+    assert.ok(d > 0 && d < len, '制御点は付け根中心より先端側で、先端より手前にある');
+    const dot = (ctrl.x - bc.x) * (tip.x - bc.x) + (ctrl.y - bc.y) * (tip.y - bc.y);
+    assert.ok(dot > 0, '制御点は付け根から先端方向へ進んだ位置にある');
+    // 制御点は付け根〜先端のバウンディングボックス内に収まる
+    assert.ok(ctrl.x >= Math.min(tc.base[0].x, tc.base[1].x, tip.x) - 1e-9 && ctrl.x <= Math.max(tc.base[0].x, tc.base[1].x, tip.x) + 1e-9, 'x が範囲内');
+    assert.ok(ctrl.y >= Math.min(tc.base[0].y, tip.y) - 1e-9 && ctrl.y <= Math.max(tc.base[0].y, tip.y) + 1e-9, 'y が範囲内');
+  }
+  // 左右の制御点は軸をはさんで対称（下向き tip では x が軸対称）
+  assert.ok(Math.abs((tc.ctrl1.x + tc.ctrl2.x) / 2 - bc.x) < 1e-9, '制御点は左右対称');
+  assert.ok(Math.abs(tc.ctrl1.y - tc.ctrl2.y) < 1e-9, '制御点の高さは同じ');
+  // tip 省略時は箱の下方向が先端になる
+  const def = balloonTailCurve(BOX);
+  assert.ok(def.tip.y > BOX.y + BOX.h, '既定の先端は箱の下');
+});
+
+test('カーブしっぽ: 断面幅は先端へ向けて単調に細くなり、先端で0になる', () => {
+  const tip = { x: 160, y: 220 };
+  const tc = balloonTailCurve(BOX, tip);
+  const widthAt = (t) => {
+    const a = quadAt(tc.base[0], tc.ctrl1, tc.tip, t);
+    const b = quadAt(tc.base[1], tc.ctrl2, tc.tip, t);
+    return Math.hypot(b.x - a.x, b.y - a.y);
+  };
+  const w0 = widthAt(0);
+  assert.equal(w0, tc.base[1].x - tc.base[0].x, '付け根では付け根幅そのもの');
+  assert.ok(widthAt(0.3) < w0, '途中で細くなる');
+  assert.ok(widthAt(0.6) < widthAt(0.3), 'さらに細くなる');
+  assert.ok(widthAt(0.9) < widthAt(0.6), '先端近くでさらに細くなる');
+  assert.ok(widthAt(0.9) > 0, '先端手前ではまだ幅がある（丸みを持って尖る）');
+  assert.equal(widthAt(1), 0, '先端で2曲線が一致する');
+  // 横向き（左辺の付け根）でも同じく細くなる
+  const side = balloonTailCurve(BOX, { x: 20, y: 130 });
+  const sw = (t) => {
+    const a = quadAt(side.base[0], side.ctrl1, side.tip, t);
+    const b = quadAt(side.base[1], side.ctrl2, side.tip, t);
+    return Math.hypot(b.x - a.x, b.y - a.y);
+  };
+  assert.ok(sw(0.5) < sw(0) && sw(0.9) < sw(0.5), '横向きでも先端へ細くなる');
+});
+
+test('丸チェーンしっぽ: balloonTailDots は think と同じ、先端へ小さくなる3個の丸', () => {
+  const tip = { x: 160, y: 260 };
+  const dots = balloonTailDots(BOX, tip);
+  assert.equal(dots.length, 3);
+  assert.ok(dots[0].r > dots[1].r && dots[1].r > dots[2].r, '先端へ向けて小さくなる');
+  assert.ok(dots[0].cy < dots[1].cy && dots[1].cy < dots[2].cy, 'tip 方向へ並ぶ');
+  assert.deepEqual(dots, balloonOutline('think', BOX, tip).chain, 'think のチェーンと同一');
+});
+
+test('editor.js: しっぽセレクトと種別分岐（curve/triangle/dots/none）が含まれる', () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const src = fs.readFileSync(path.join(dir, '..', 'public', 'editor.js'), 'utf8');
+  assert.ok(src.includes('st-btail'), 'スタイルパネルにしっぽセレクトがある');
+  for (const [v, l] of [['curve', 'カーブ'], ['triangle', '三角'], ['dots', '丸チェーン'], ['none', 'なし']]) {
+    assert.ok(src.includes(`<option value="${v}">${l}</option>`), `選択肢 ${v}（${l}）がある`);
+  }
+  assert.ok(src.includes('this.el.btail.onchange'), 'しっぽセレクトの変更ハンドラがある');
+  assert.ok(src.includes('tail: this.style.balloonTail'), '新規作成・スタイル適用で tail が入る');
+  assert.ok(src.includes('this.el.btail.value = this.style.balloonTail'), '選択中の吹き出しのしっぽがセレクトに反映される');
+  assert.ok(src.includes('function balloonTailCurve'), 'カーブしっぽのパス計算がある');
+  assert.ok(src.includes('function balloonTailKind'), 'しっぽ種別の解決がある');
+  assert.ok(src.includes('function balloonTipActive'), '先端ハンドルの有効判定がある');
+  assert.ok(src.includes("tailKind === 'curve'"), 'カーブ型の分岐がある');
+  assert.ok(src.includes("tailKind === 'triangle'"), '三角型の分岐がある');
+  assert.ok(src.includes("tailKind === 'dots'"), '丸チェーンの分岐がある');
+  assert.ok(src.includes('curveAfter'), 'カーブ型は箱の後に描いて一体化する分岐がある');
+  // lib と種別リストが一致する
+  assert.ok(src.includes("const BALLOON_TAILS = ['curve', 'triangle', 'dots', 'none']"), 'lib と同じ種別リスト');
 });
